@@ -15,6 +15,8 @@ import { createScene, GRID, CELL_M, KIND } from '../src/scene.js';
 import { createOrthoStore, ORTHO_PX } from '../src/ortho.js';
 import { createBdotStore, findPackage, LINE_KIND } from '../src/bdot.js';
 import { parseBuildings, measuredTop, findPackage as findBuildings } from '../src/buildings.js';
+import { withNodata } from '../src/dtm.js';
+import { parseAsciiGrid } from '../../js/terrain.js';
 
 let fails = 0;
 const ok = (name, cond, extra = '') => {
@@ -721,6 +723,15 @@ console.log('\nPortugal: DGT surface and ground');
   const hl = buf.readUInt32LE(0);
   const head = JSON.parse(buf.subarray(4, 4 + hl).toString());
   ok('the wire header says what follows', head.cols === 1000 && head.unit === 'dm' && buf.length === 4 + hl + ((4 + hl) % 2) + 4 * 1000 * 1000);
+}
+
+console.log('\nGUGiK NMT grid (src/dtm.js)');
+{
+  // GUGiK pads what it lacks with 0 and declares no NODATA: read as ground,
+  // that was a 116.7 m pit under a Wroclaw street, and a phantom slope.
+  const g = parseAsciiGrid(withNodata('ncols 2\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 5\n116.6 0\n'));
+  ok('a zero GUGiK did not have is a hole, not sea level', g.z[0] > 116 && Number.isNaN(g.z[1]));
+  ok('a grid that declares its own NODATA is left alone', withNodata('ncols 1\nNODATA_value -9999\n').includes('-9999') && !withNodata('ncols 1\nNODATA_value -9999\n').includes('NODATA_value 0'));
 }
 
 console.log(`\n${fails === 0 ? 'ALL PASS' : `${fails} FAILURES`}`);

@@ -49,6 +49,17 @@ export function unwrapGrid(text) {
   return end < 0 ? body : body.slice(0, end);
 }
 
+// GUGiK's grid declares no NODATA and fills what it does not have with 0: a
+// column of zeros down the east edge of a box at Cybulskiego 22, Wroclaw
+// (2026-11-16), read as bare earth 116.7 m under the street and taken for a
+// 50-degree slope. Declared here, where the quirk is GUGiK's, so a reader
+// sees a hole and not sea level. Poland's lowest ground is -1.8 m (Raczki
+// Elblaskie), so a real cell at exactly 0.000 is the one this would hide.
+export function withNodata(text) {
+  if (/^\s*nodata_value/im.test(text)) return text;
+  return text.replace(/^(\s*cellsize[^\n]*\n)/im, '$1NODATA_value 0\n');
+}
+
 export function createDtmStore({ dir, fetchImpl = fetch }) {
   const cache = createDownloadCache({ dir, ext: '.asc', fetchImpl, what: 'GUGiK NMT' });
   return {
@@ -56,7 +67,7 @@ export function createDtmStore({ dir, fetchImpl = fetch }) {
       const { file } = await cache.get(dtmUrl(box), { signal });
       const text = unwrapGrid(await readFile(file, 'utf8'));
       if (!/^\s*ncols/i.test(text)) throw new Error('GUGiK answered with something that is not a grid');
-      return text;
+      return withNodata(text);
     },
   };
 }

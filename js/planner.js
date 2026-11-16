@@ -1012,9 +1012,9 @@ export function planMission(site, opts, cam) {
   // Something always flies at the set altitude -- the grids, the top orbit ring,
   // the top cross level -- and they are tied to it rather than to each other,
   // so that level answers to the altitude slider and never to one pass.
-  // Except a facade alone: nothing flies at the altitude then, and a "40 m"
+  // Except a painted wall or slope alone: nothing flies at the altitude then, and a "40 m"
   // chip over a plan whose top row is 15 m was a number about nothing.
-  if (!p.facade?.length || p.nadir || p.oblique || p.orbit || p.transect || p.establish) {
+  if (!p.painted?.pts.length || p.nadir || p.oblique || p.orbit || p.transect || p.establish) {
     heightLevels.push({ kind: 'altitude', index: 0, z: p.altitude });
   }
   if (p.nadir) {
@@ -1236,7 +1236,7 @@ export function planMission(site, opts, cam) {
     // ring flew beside the wall's column, not round it ("no outer ring again
     // as i draw").
     let beyond = 0;
-    for (const w of [...waypoints.filter((x) => x.photo), ...(p.facade ?? [])]) {
+    for (const w of [...waypoints.filter((x) => x.photo), ...(p.painted?.pts ?? [])]) {
       const l = f.toLocal(w.lat, w.lon);
       beyond = Math.max(beyond, Math.hypot(l.x, l.y));
     }
@@ -1254,13 +1254,14 @@ export function planMission(site, opts, cam) {
     });
   }
 
-  // A painted facade's stations, worked out by js/facade.js from the terrain
-  // grid: in front of the wall at a set distance, camera level and facing it.
+  // A painted wall's or slope's stations, worked out by js/facade.js or
+  // js/slope.js from the terrain grid: a set distance off the surface, facing it.
   // Taken as given -- NOT floored by surfaceFloor, whose whole job is to lift a
   // station over what is under it, and these stand beside a wall below its
   // top on purpose. The flight check still measures every leg against the
   // surface afterwards.
-  if (p.facade?.length) {
+  if (p.painted?.pts.length) {
+    const st = p.painted.pts;
     // Down into the street from overhead, never across. With the establishing
     // ring in front of it, the leg from the ring (40 m) to the first station
     // (5.6 m, in the street between two blocks) ran on a slant straight
@@ -1268,21 +1269,20 @@ export function planMission(site, opts, cam) {
     // transit point over the first station at the ring's height: the hop
     // across is up there, and the drop is the column the facade itself flies.
     const last = waypoints[waypoints.length - 1];
-    const first = p.facade[0];
+    const first = st[0];
     if (last && last.alt > first.alt) {
       waypoints.push({
         lat: first.lat, lon: first.lon, alt: last.alt, pitch: first.pitch, photo: false,
         pass: 'transit', heading: { mode: 'followWayline' },
       });
     }
-    add(p.facade.map((w) => ({ ...w })));
-    const cols = p.facade.filter((w) => w.lineStart).length;
-    passes.push({ name: 'Facade', count: p.facade.length, detail: `${cols} columns, camera facing the wall` });
+    add(st.map((w) => ({ ...w })));
+    passes.push({ name: p.painted.name, count: st.length, detail: p.painted.detail });
     // The bottom and the top only. Stations are floored one by one over an
     // uneven street (js/facade.js), so every distinct altitude was a chip --
     // 13 of them down the side of the 3D view at Lagos, for 5 rows.
-    const alts = p.facade.map((w) => w.alt);
-    for (const z of new Set([Math.min(...alts), Math.max(...alts)])) heightLevels.push({ kind: 'facade', index: 0, z });
+    const alts = st.map((w) => w.alt);
+    for (const z of new Set([Math.min(...alts), Math.max(...alts)])) heightLevels.push({ kind: st[0].pass, index: 0, z });
   }
 
   // Where each camera actually points. followWayline aims along the leg to the

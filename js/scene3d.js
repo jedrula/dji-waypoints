@@ -806,10 +806,19 @@ export function createScene3D(canvas) {
     return tex;
   }
 
+  // Only when something changed. render() calls this every frame, and three's
+  // setSize assigns canvas.width/height even when they are the same -- which
+  // reallocates and clears the drawing buffer. During a paint stroke that was
+  // 238 reassignments in 2.6 s, and the 3D view blinked as you drew
+  // (Cybulskiego, 2026-11-16: "as i draw the 3d view on the right blinks").
+  let sized = '';
   function size() {
     const w = canvas.clientWidth || 1;
     const h = canvas.clientHeight || 1;
     const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
+    const key = `${w}x${h}@${dpr}`;
+    if (key === sized) return;
+    sized = key;
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     // In CSS pixels, which is the unit `linewidth` is then in.
@@ -1685,6 +1694,19 @@ export function createScene3D(canvas) {
   // heightsFromRaster), and the answer is judged against the clearance you
   // set: a leg counts as a strike once it passes within `clearM` of anything,
   // up or sideways -- not only once it is inside it.
+  // Where altitude 0 is, for a flight taking off at (lat, lon), in the height
+  // grid's own metres: over a mesh, the mesh's zero (the ground near home,
+  // meshDatum); over the LiDAR, the surface under that point. The check below
+  // and a painted wall or slope (surfaceGrid's `takeoff`) both read it here --
+  // the facade once measured from its own first station instead, 0.33 m off
+  // this, and flew its bottom row 3.7 m from a van it was floored 4 m above
+  // (Cybulskiego 22, Wroclaw, 2026-11-16).
+  function takeoffLift(lat, lon) {
+    if (meshMode || !loaded?.meta || heights?.datum === undefined) return 0;
+    const own = groundAt(loaded.meta, loaded.height, lat, lon);
+    return own === null ? 0 : own - heights.datum;
+  }
+
   function checkMesh(m = mission, clr = clearM) {
     if (!heights || !m) return null;
     // Resampled terrain is a picture to paint on, not the ground a flight is
@@ -1702,11 +1724,7 @@ export function createScene3D(canvas) {
     // the wrong height, and a 5 m nadir over Kadzielnia's trees came back
     // clear and then collided "like crazy" once it was drawn.
     const frame = heights.frame ?? m.frame;
-    let lift = 0;
-    if (!meshMode && loaded?.meta && heights.datum !== undefined && path[0]) {
-      const own = groundAt(loaded.meta, loaded.height, path[0].lat, path[0].lon);
-      if (own !== null) lift = own - heights.datum;
-    }
+    const lift = path[0] ? takeoffLift(path[0].lat, path[0].lon) : 0;
     // Sideways clearance as a neighbourhood: the tallest cell within the
     // clearance of the point. Max-of-maxes, so it only ever errs high.
     const R = Math.max(0, Math.ceil(clr / HCELL));
@@ -4331,6 +4349,24 @@ export function createScene3D(canvas) {
     // out before it is ever shown. Null without a survey loaded.
     checkFlight(m, clr = clearM) {
       return checkMesh(m, clr);
+    },
+    // The view's 1 m height grid (buildHeights over a mesh, heightsFromRaster
+    // over the LiDAR) as a terrain-shaped grid -- row 0 north, in this view's
+    // local metres -- for a painted wall or slope (js/terrain.js withBare).
+    // Heights above the view's zero; `zero` is that zero above sea level where
+    // it is known (the LiDAR), null over a mesh, whose heights are measured
+    // from the lowest thing near home and were never in sea level at all.
+    surfaceGrid() {
+      const h = heights;
+      if (!h?.max || !h.frame) return null;
+      const z = new Float32Array(h.max.length);
+      for (let i = 0; i < z.length; i++) z[i] = h.max[i] === -Infinity ? NaN : h.max[i];
+      const fr = h.frame;
+      return { cols: h.nx, rows: h.nz, cell: 1, e0: h.x0, n0: -(h.z0 + h.nz), z,
+        toGrid: (lat, lon) => { const l = fr.toLocal(lat, lon); return { east: l.x, north: l.y }; },
+        fromGrid: (e, n) => fr.toLatLon(e, n),
+        home: { lat: fr.lat0, lon: fr.lon0 }, zero: meshMode ? null : h.datum, takeoff: takeoffLift,
+        source: meshMode ? 'mesh' : 'lidar', key: `${heightsVersion}` };
     },
     // The lowest a station may fly at a spot: the tallest survey cell within
     // `reach` metres, plus the clearance, in metres above the grid's datum --

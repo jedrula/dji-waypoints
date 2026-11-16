@@ -2943,7 +2943,7 @@ console.log('\na painted facade (js/facade.js)');
   ok('columns run along the whole wall', st.cols >= 3);
   // Into the planner: only the facade flies, and it is not lifted.
   const m = planMission({ points: wallCells.slice(0, 4).map((c, i) => ({ id: 'w' + i, lat: c.lat, lon: c.lon, height: 15 })), shape: 'hull' },
-    { ...DEFAULTS, nadir: false, oblique: false, transect: false, orbit: false, surround: false, context: false, establish: false, facade: st.pts, surfaceFloor: () => 40 },
+    { ...DEFAULTS, nadir: false, oblique: false, transect: false, orbit: false, surround: false, context: false, establish: false, painted: { name: 'Facade', detail: '', pts: st.pts }, surfaceFloor: () => 40 },
     CAMERAS.mini5pro);
   ok('the plan is the facade pass alone', m.passes.length === 1 && m.passes[0].name === 'Facade' && m.exported.length === st.pts.length);
   ok('and a surface floor does not lift it over the roof', m.exported.every((w2, i) => w2.alt === st.pts[i].alt));
@@ -2954,7 +2954,7 @@ console.log('\na painted facade (js/facade.js)');
   {
     const site = { points: wallCells.slice(0, 4).map((c, i) => ({ id: 'w' + i, lat: c.lat, lon: c.lon, height: 15 })), shape: 'hull' };
     const me = planMission(site,
-      { ...DEFAULTS, nadir: false, oblique: false, transect: false, orbit: false, surround: false, context: false, establish: true, facade: st.pts },
+      { ...DEFAULTS, nadir: false, oblique: false, transect: false, orbit: false, surround: false, context: false, establish: true, painted: { name: 'Facade', detail: '', pts: st.pts } },
       CAMERAS.mini5pro);
     const fr = me.frame;
     const rad = (q) => { const l = fr.toLocal(q.lat, q.lon); return Math.hypot(l.x, l.y); };
@@ -2982,6 +2982,90 @@ console.log('\na painted facade (js/facade.js)');
   const byCol = new Map();
   for (const p of st3.pts) { const k = p.lat.toFixed(7) + p.lon.toFixed(7); byCol.set(k, [...(byCol.get(k) ?? []), p.alt].sort((a, b) => a - b)); }
   ok('no two rows in a column closer than half a row', [...byCol.values()].every((a) => a.every((z, i) => i === 0 || z - a[i - 1] >= st3.dRow / 2 - 0.11)));
+}
+
+console.log('\na painted slope (js/slope.js)');
+{
+  const { slopeStations } = await import('../js/slope.js');
+  const { frame: fr } = await import('../js/geo.js');
+  // A hillside rising EAST at 30 degrees, painted 60 m up the fall line and
+  // 40 m across it, ground and surface alike (bare rock).
+  const f0 = fr(37.0936, -8.6697);
+  const tan30 = Math.tan(Math.PI / 6);
+  const hill = (lat, lon) => 100 + f0.toLocal(lat, lon).x * tan30;
+  const cells = [];
+  for (let x = 1; x < 60; x += 2) for (let y = -20; y < 20; y += 2) cells.push(f0.toLatLon(x, y));
+  const st = slopeStations(cells, { standoff: 20, cam: CAMERAS.mini5pro, ground: hill, surface: hill });
+  ok('a painted hillside gives stations', st && st.pts.length > 0, st && `${st.pts.length} stations, ${st.lines} lines`);
+  // Distance from the slope's plane, z = 100 + x tan30, along its normal.
+  const perp = st.pts.map((p) => { const l = f0.toLocal(p.lat, p.lon); return ((st.datum + p.alt) - 100 - l.x * tan30) * Math.cos(Math.PI / 6); });
+  ok('every station stands 20 m off the slope, foot and top alike', perp.every((d) => Math.abs(d - 20) < 0.3), `${Math.min(...perp).toFixed(2)}-${Math.max(...perp).toFixed(2)}`);
+  ok('camera along the normal: 60 degrees down', st.pts.every((p) => Math.abs(p.pitch + 60) < 0.2), String(st.pts[0].pitch));
+  ok('facing uphill, east', st.pts.every((p) => Math.abs(p.heading.angle - 90) < 1), String(st.pts[0].heading.angle));
+  ok('from the foot up', f0.toLocal(st.pts[0].lat, st.pts[0].lon).x < f0.toLocal(st.pts.at(-1).lat, st.pts.at(-1).lon).x);
+  // Flat ground with a 15 m roof on it is not a slope: the bare earth decides.
+  const roof = (lat, lon) => (Math.abs(f0.toLocal(lat, lon).y) < 10 ? 115 : 100);
+  ok('a roof on flat ground is not a slope', slopeStations(cells, { standoff: 20, cam: CAMERAS.mini5pro, ground: () => 100, surface: roof }) === null);
+  ok('nor is a gentle one that falls less than the standoff',
+     slopeStations(cells, { standoff: 20, cam: CAMERAS.mini5pro, ground: (la, lo) => 100 + f0.toLocal(la, lo).x * 0.2, surface: () => 100 }) === null);
+  // A floor over the middle (a tree) lifts the stations there, and only up.
+  const floor = (lat, lon) => (Math.abs(f0.toLocal(lat, lon).y) < 4 ? 1000 : -Infinity);
+  const st2 = slopeStations(cells, { standoff: 20, cam: CAMERAS.mini5pro, ground: hill, surface: hill, floor });
+  ok('a floor lifts the stations under it', st2.pts.some((p) => p.alt > 800) && st2.pts.every((p, i) => p.alt >= st.pts[i].alt));
+  // The standoff's cost in stations, for SLOPE_STANDOFF in js/app.js.
+  const big = [];
+  for (let x = 1; x < 120; x += 2) for (let y = -35; y < 35; y += 2) big.push(f0.toLatLon(x, y));
+  const n10 = slopeStations(big, { standoff: 10, cam: CAMERAS.mini5pro, ground: hill, surface: hill }).pts.length;
+  const n20 = slopeStations(big, { standoff: 20, cam: CAMERAS.mini5pro, ground: hill, surface: hill }).pts.length;
+  ok(`a 120 x 70 m slope: ${n10} stations at 10 m, ${n20} at 20 m`, n20 < n10);
+  const m = planMission({ points: cells.slice(0, 4).map((c, i) => ({ id: 's' + i, lat: c.lat, lon: c.lon, height: 5 })), shape: 'hull' },
+    { ...DEFAULTS, nadir: false, oblique: false, transect: false, orbit: false, surround: false, context: false, establish: false, painted: { name: 'Slope', detail: '', pts: st.pts } },
+    CAMERAS.mini5pro);
+  ok('the planner flies it as the Slope pass', m.passes.length === 1 && m.passes[0].name === 'Slope' && m.exported.length === st.pts.length);
+}
+
+console.log('\nPoland: LiDAR surface + NMT bare earth, one grid (js/terrain.js withBare)');
+{
+  const { withBare, nmtRequestFor, bareGroundAt, groundAt: surfAt } = await import('../js/terrain.js');
+  const { toPuwg92, toWgs84 } = await import('../js/puwg92.js');
+  const { facadeFrom, facadeStations } = await import('../js/facade.js');
+  // Wroclaw. A 1 m surface, 120 x 120 m: ground 120 m, a 20 m block west of
+  // e = E + 60. The NMT is 5 m cells at 119.8 everywhere -- 20 cm off the
+  // LiDAR, as two surveys are -- and 125 under one corner, above the ground
+  // there, which must not become ground over a surface that is lower.
+  const o = toPuwg92(51.11663, 17.03084);
+  const E = Math.round(o.east) - 60; const N = Math.round(o.north) - 60;
+  const S = 120;
+  const z = new Float32Array(S * S);
+  for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) z[r * S + c] = c < 60 ? 140 : 120;
+  const surface = { cols: S, rows: S, cell: 1, e0: E, n0: N, z, toGrid: toPuwg92, fromGrid: toWgs84, zero: 0, source: 'lidar', key: 'k' };
+  const req = nmtRequestFor(surface, 'http://svc');
+  ok('the NMT is asked for the surface grid, snapped to 5 m', req && req.box.e0 <= E && req.box.e1 >= E + S && req.box.e0 % 5 === 0, req?.url);
+  const B = 30;
+  const bz = new Float32Array(B * B).fill(119.8);
+  bz[(B - 1) * B + (B - 1)] = 125;   // the south-east corner cell
+  const bare = { cols: B, rows: B, cell: 5, e0: req.box.e0, n0: req.box.n0, z: bz, toGrid: toPuwg92 };
+  const g = withBare(surface, bare);
+  const at = (de, dn) => toWgs84(E + de, N + dn);
+  const p1 = at(30, 60); const p2 = at(90, 60);
+  ok('roof reads as surface, bare earth under it', surfAt(g, p1.lat, p1.lon) === 140 && Math.abs(bareGroundAt(g, p1.lat, p1.lon) - 119.8) < 1e-4);
+  ok('bare earth over the street', Math.abs(bareGroundAt(g, p2.lat, p2.lon) - 119.8) < 1e-4);
+  const p3 = at(S - 1, 1);
+  ok('bare earth is never above the surface', bareGroundAt(g, p3.lat, p3.lon) <= 120);
+  // The facade on it, with the same code Portugal uses: the east wall of the block.
+  const cells = [];
+  for (let dn = 30; dn <= 90; dn += 2) { const q = at(59, dn); cells.push({ ...q, y: 10, normal: { e: 1, u: 0, n: 0 } }); }
+  const w = facadeFrom(cells);
+  const st = w && facadeStations(w, { standoff: 10, cam: CAMERAS.mini5pro,
+    ground: (la, lo) => bareGroundAt(g, la, lo), surface: (la, lo) => surfAt(g, la, lo) });
+  const off = st?.pts.map((q) => toPuwg92(q.lat, q.lon).east - (E + 60));
+  ok('a facade in Poland plans 10 m off the wall', st && off.every((d) => Math.abs(d - 10) < 1), off && `${Math.min(...off).toFixed(1)}..${Math.max(...off).toFixed(1)}`);
+  // Over a mesh the surface's zero is not sea level: heights are from the
+  // ground at home. The NMT is levelled to it there, so the street reads 0.
+  const rel = { ...surface, z: z.map((v) => v - 120), zero: null, home: at(90, 60) };
+  const gm = withBare(rel, bare);
+  ok('over a mesh, bare earth on the mesh\'s zero', gm && Math.abs(bareGroundAt(gm, p2.lat, p2.lon)) < 1e-4 && surfAt(gm, p1.lat, p1.lon) === 20);
+  ok('no zero to be had, no grid', withBare({ ...rel, home: toWgs84(E - 900, N) }, bare) === null);
 }
 
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURES'}`);

@@ -22,6 +22,7 @@ export const PASS_COLOR = {
   // Lagos on 2026-11-14 the whole flight was a faint grey zigzag and the
   // painted outline's blue dots read as the waypoints.
   facade: '#3fd6e6',
+  slope: '#a3e05a',
 };
 
 // Anything the palette has no name for. Grey, so an unnamed pass reads as

@@ -36,7 +36,7 @@
 //     else on a mountain and every number moves by the difference.
 
 import { tmFromWgs84, tmToWgs84, WGS84_F, GRS80_F } from './tm.js';
-import { inPoland } from './puwg92.js';
+import { inPoland, toPuwg92 } from './puwg92.js';
 
 export const WCS = 'https://tinitaly.pi.ingv.it/TINItaly_1_1/wcs';
 const COVERAGE_ID = 'TINItaly_1_1__tinitaly_dem';
@@ -369,6 +369,64 @@ function nearMax(g, e, n, reach) {
     }
   }
   return top;
+}
+
+// Poland's half of the grid a painted wall or slope is planned on.
+//
+// js/facade.js and js/slope.js read a grid with a SURFACE (z: roofs, canopy)
+// and the BARE earth beside it (ground) -- what DGT sends for Portugal in one
+// file. Poland has both too, from two places: the survey view's own height
+// grid is the surface (scene3d surfaceGrid, over the mesh or the LiDAR), and
+// GUGiK's NMT, which the service serves at /v1/dtm, is the bare earth. These
+// two put them into that one shape, so the facade and the slope have one set
+// of readers everywhere and no Polish copy of either. Until 2026-11-16 there
+// was nothing: a facade painted at Cybulskiego 22 in Wroclaw (31 of 38 cells
+// steep) planned the old orbit at 31 m, 10 legs within 5 m of the block.
+
+// The NMT under a surface grid: its four corners in PUWG92, snapped outward
+// to the NMT's 5 m cells. Null past the service's 4 km cap (server/src/dtm.js).
+export function nmtRequestFor(g, base) {
+  const C = 5;
+  const e1 = g.e0 + g.cols * g.cell;
+  const n1 = g.n0 + g.rows * g.cell;
+  const pts = [[g.e0, g.n0], [e1, g.n0], [g.e0, n1], [e1, n1]].map(([e, n]) => {
+    const ll = g.fromGrid ? g.fromGrid(e, n) : null;
+    return ll ? toPuwg92(ll.lat, ll.lon) : { east: e, north: n };
+  });
+  const es = pts.map((p) => p.east);
+  const ns = pts.map((p) => p.north);
+  const box = {
+    e0: Math.floor(Math.min(...es) / C) * C, n0: Math.floor(Math.min(...ns) / C) * C,
+    e1: Math.ceil(Math.max(...es) / C) * C, n1: Math.ceil(Math.max(...ns) / C) * C,
+  };
+  if (box.e1 - box.e0 > 4000 || box.n1 - box.n0 > 4000) return null;
+  return { box, url: `${base}/v1/dtm?e0=${box.e0}&n0=${box.n0}&e1=${box.e1}&n1=${box.n1}` };
+}
+
+// The surface grid with the bare earth under each of its cells, on the
+// SURFACE's zero, read LOW (the lowest of the four NMT cells round it, as
+// datumAt reads), and never above the surface: the two are separate surveys,
+// and bare earth over a roof is a disagreement between them, not ground.
+//
+// The zero: `surface.zero` metres above sea level where the surface knows it
+// (the LiDAR), else the bare earth at `surface.home` -- a mesh's heights are
+// from the lowest thing within 10 m of home (scene3d meshDatum), which is the
+// ground there. Null when neither can be had: no zero, no plan.
+export function withBare(surface, bare) {
+  const at = (lat, lon) => { const p = bare.toGrid(lat, lon); return cornerMin(bare, p.east, p.north); };
+  const zero = surface.zero ?? (surface.home ? at(surface.home.lat, surface.home.lon) : null);
+  if (zero === null || !Number.isFinite(zero)) return null;
+  const ground = new Float32Array(surface.z.length);
+  for (let r = 0; r < surface.rows; r++) {
+    const n = surface.n0 + (surface.rows - r - 0.5) * surface.cell;
+    for (let c = 0; c < surface.cols; c++) {
+      const i = r * surface.cols + c;
+      const ll = surface.fromGrid(surface.e0 + (c + 0.5) * surface.cell, n);
+      const v = at(ll.lat, ll.lon);
+      ground[i] = v === null || Number.isNaN(surface.z[i]) ? NaN : Math.min(v - zero, surface.z[i]);
+    }
+  }
+  return { ...surface, ground };
 }
 
 // The lowest a point may be flown at, metres above sea level: the tallest

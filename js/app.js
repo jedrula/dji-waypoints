@@ -39,8 +39,9 @@ import { checkObstacles } from './collide.js';
 import { createHistory } from './history.js';
 import { surfaceSamples, measureViews, paintedCoverage, bridgeMission } from './views.js';
 import { toPuwg92, inPoland } from './puwg92.js';
-import { createTerrain, sitrCovers, ptCovers, bareGroundAt, floorAbs, groundAt } from './terrain.js';
+import { createTerrain, sitrCovers, ptCovers, bareGroundAt, floorAbs, groundAt, parseAsciiGrid, nmtRequestFor, withBare } from './terrain.js';
 import { facadeFrom, facadeStations } from './facade.js';
+import { slopeStations } from './slope.js';
 
 import { bestFix, GPS_ERRORS, STALE_MS } from './gps.js';
 import { serviceUrl, serviceHeaders } from './service.js';
@@ -205,6 +206,9 @@ async function lidarView() {
         setTimeout(ensureClear, 0);
       }
       renderFix();
+      // Paint restored from a reload is planned before the survey is there to
+      // give it a bare earth; when it arrives, plan the wall or slope again.
+      if (state.paint?.length) polandGroundForPaint().then((got) => { if (got) computePlan(); });
     });
     lidar.setCollision(collideOn);
     lidar.setClearance(clearance());
@@ -1021,7 +1025,7 @@ function renderPoints() {
   const shown = state.mission ?? measure();
   // A painted wall is a line, not an area: the band along it, and no outline
   // of the roof the stroke also crossed.
-  const wall = state.face && state.facadeInfo?.wall;
+  const wall = state.face && state.paintedPass?.wall;
   if (wall) layers.wall.setLatLngs(wall.map((q) => [q.lat, q.lon])).addTo(map);
   else layers.wall.remove();
   if (!wall && shown && shown.hull.length >= 3) {
@@ -1254,7 +1258,7 @@ function computePlan() {
   const hazards = wireHazards();
 
   try {
-    state.mission = planFacadeAware(p);
+    state.mission = planPaintAware(p);
   } catch {
     state.mission = null;
     renderReadout();
@@ -2698,6 +2702,7 @@ $('tipPaint').addEventListener('click', async () => {
 async function paintToSite(cells) {
   const got = paintedSite(cells);
   if (!got) return;
+  await polandGroundForPaint();
   // A wall, or not -- decided by which way the painted surface faces.
   state.face = facadeFrom(cells);
   if (state.face) tuned = true;   // auto-fit's altitudes and rings mean nothing to a facade
@@ -2859,13 +2864,13 @@ function planWith(v) {
   const p = paramsFromUi(v);
   p.subjectClearance = clearance();
   p.surfaceFloor = surveyFloor();
-  return planFacadeAware(p);
+  return planPaintAware(p);
 }
-// planMission, with the facade (if one is painted) on the takeoff's datum.
+// planMission, with a painted wall or slope (if there is one) on the takeoff's datum.
 // The one way a plan is made from the sliders: the replan and the clearance
 // search each had their own copy, and the fix below went into one of them.
-function planFacadeAware(p) {
-  withFacade(p);
+function planPaintAware(p) {
+  withPainted(p);
   const m = planMission(siteForPlanner(), p, cam);
   // The facade's altitudes are above the ground at ITS first station; the
   // aircraft's are above wherever it takes off, which is the plan's first
@@ -2873,40 +2878,80 @@ function planFacadeAware(p) {
   // Lagos on 2026-11-14 those grounds were 37.4 and 38.5 m, and the whole
   // facade flew 1.1 m off the heights it was floored and checked at. So
   // re-base it on the real takeoff and plan again (well under a millisecond).
-  const fi = state.facadeInfo;
+  const fi = state.paintedPass;
   const first = (m.exported ?? m.waypoints)?.[0];
-  if (fi && first && first.pass !== 'facade') {
-    const home = fi.bare(first.lat, first.lon);
+  if (fi && first) {
+    const home = fi.takeoff(first.lat, first.lon);
     if (home !== null && Math.abs(home - fi.datum) >= 0.05) {
       // Rounded UP, as js/facade.js rounds: never under the floor it was built on.
-      p.facade = p.facade.map((w) => ({ ...w, alt: Math.ceil((w.alt + fi.datum - home) * 10) / 10 }));
+      p.painted = { ...p.painted, pts: p.painted.pts.map((w) => ({ ...w, alt: Math.ceil((w.alt + fi.datum - home) * 10) / 10 })) };
       return planMission(siteForPlanner(), p, cam);
     }
   }
   return m;
 }
 
-// A painted facade replaces every other pass with the facade pass and the
-// establishing ring (see js/facade.js, and the measurement below): a wall
-// wants the drone in front of it, not round and over the building it
-// belongs to. Heights from the grid the 3D view painted on
-// (DGT in Portugal): bare ground for the foot and the takeoff, surface for
-// the top. With no grid there is no facade plan -- the painted outline and
-// its orbit stand, as before.
+// A painted wall or slope replaces every other pass with its own and the
+// establishing ring (see js/facade.js, js/slope.js and the measurement
+// below): a wall wants the drone in front of it, not round and over the
+// building it belongs to, and a hillside wants it the same distance off at
+// the foot as at the top. Heights from the grid the 3D view painted on (DGT
+// in Portugal): bare ground for the foot and the takeoff, surface for what is
+// photographed. With no grid, or paint that is neither -- a roof, flat
+// ground -- the painted outline and its orbit stand, as before.
+// The grid a painted wall or slope is planned on: surface and bare earth on
+// one zero (see js/terrain.js withBare). Portugal's DGT is both in one; in
+// Poland the survey view's heights are the surface and GUGiK's NMT the bare
+// earth, fetched again whenever those heights are rebuilt.
+let polandGround = null;   // { key, grid }
+async function polandGroundForPaint() {
+  const s = lidar?.surfaceGrid?.();
+  if (!s || polandGround?.key === s.key) return false;
+  const req = nmtRequestFor(s, serviceUrl());
+  if (!req) return false;
+  try {
+    const r = await fetch(req.url, { headers: serviceHeaders() });
+    if (!r.ok) return false;
+    const grid = withBare(s, { ...parseAsciiGrid(await r.text()), toGrid: toPuwg92 });
+    if (!grid) return false;
+    polandGround = { key: s.key, grid };
+    return true;
+  } catch {
+    // No bare earth, no facade plan: the painted outline and its orbit stand.
+    return false;
+  }
+}
+const paintGrid = () => paintGround.grid() ?? terrain.grid() ?? polandGround?.grid ?? null;
 const FACADE_STANDOFF = 10;   // m from the wall's outermost point; asked for on 2026-11-13
-function withFacade(p) {
-  state.facadeInfo = null;
-  if (!state.face) return p;
-  const g = paintGround.grid() ?? terrain.grid();
+// m off a slope's surface (canopy included). Chosen, not measured for image
+// quality: twice the wall's, because a 120 x 70 m slope at 30 degrees is 1,032
+// stations at 10 m and 286 at 20 m (test/run.mjs), and DJI Fly takes 200.
+const SLOPE_STANDOFF = 20;
+function withPainted(p) {
+  state.paintedPass = null;
+  if (!state.paint?.length) return p;
+  const g = paintGrid();
   if (!g) return p;
-  const st = facadeStations(state.face, {
-    standoff: FACADE_STANDOFF, sideOverlap: p.sideOverlap, frontOverlap: p.frontOverlap, speed: Math.min(p.speed, 3),
+  const opts = {
+    sideOverlap: p.sideOverlap, frontOverlap: p.frontOverlap, speed: Math.min(p.speed, 3),
     cam, ground: (lat, lon) => bareGroundAt(g, lat, lon), surface: (lat, lon) => groundAt(g, lat, lon),
     floor: (lat, lon) => floorAbs(g, lat, lon, clearance()),
-  });
-  state.facadeInfo = st;
+  };
+  let st = null;
+  let painted = null;
+  if (state.face) {
+    st = facadeStations(state.face, { ...opts, standoff: FACADE_STANDOFF });
+    if (st) painted = { name: 'Facade', detail: `${st.cols} columns, camera facing the wall`, pts: st.pts };
+  } else {
+    st = slopeStations(state.paint, { ...opts, standoff: SLOPE_STANDOFF });
+    if (st) painted = { name: 'Slope', detail: `${st.lines} lines ${SLOPE_STANDOFF} m off a ${Math.round(st.slope)}\u00b0 slope, camera facing it`, pts: st.pts };
+  }
+  state.paintedPass = st;
   if (!st) return p;
-  st.bare = (lat, lon) => bareGroundAt(g, lat, lon);
+  // Where the flight check puts altitude 0 for a given first waypoint: the
+  // survey view says so itself (scene3d takeoffLift); a terrain grid's is the
+  // bare ground there, as checkTerrain reads it.
+  st.takeoff = g.takeoff ?? ((lat, lon) => bareGroundAt(g, lat, lon));
   // The wall, plus the establishing ring -- never the wall alone. Measured in
   // simulation 2026-11-14 (sim3dgs facade_ab2: a dressed 60 m wall, 26 shared
   // views, n = 3 each), wall LPIPS, lower is better:
@@ -2915,9 +2960,10 @@ function withFacade(p) {
   //     facade + establishing ring, 173   0.417 +- 0.001, cameras off by 0.003 m
   // The facade pass has no long baseline and never sees the street or the
   // roof, so it drifts; 15 frames of the outer ring tie it down. One scene,
-  // flat ground, synthetic -- but the ranking held in all three repeats.
+  // flat ground, synthetic -- but the ranking held in all three repeats. The
+  // slope gets the ring on that evidence alone; it has none of its own yet.
   Object.assign(p, { nadir: false, oblique: false, orbit: false, transect: false, surround: false,
-    context: false, establish: true, facade: st.pts });
+    context: false, establish: true, painted });
   return p;
 }
 // The survey as the planner's floor, when the survey view has it loaded.

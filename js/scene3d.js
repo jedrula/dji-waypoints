@@ -467,19 +467,29 @@ export function createScene3D(canvas) {
       try {
         const got = await basemapTexture(loaded.meta, box);
         if (!got || at !== redrapeAt) return;
-        loaded.ortho?.dispose?.();
-        loaded.ortho = got.tex;
-        loaded.orthoBox = got.box;
-        loaded.orthoMpp = got.metresPerPixel;
-        if (surfaceMesh) {
-          surfaceMesh.material.uniforms.uOrtho.value = got.tex;
-          surfaceMesh.material.uniforms.uHasOrtho.value = 1;
-          surfaceMesh.material.uniforms.uPatch.value = patchUv();
-        }
-        cloudOrtho();
-        render();
+        setPatch(got);
       } catch (e) { console.warn('re-drape failed:', e); } finally { redraping = false; }
     }, 350);
+  }
+
+  // The sharp patch, swapped in over the wide layer. The first drape is both
+  // (drape), so the old patch is disposed only when it is not also the wide
+  // layer under everything.
+  function setPatch(got) {
+    if (loaded.ortho !== loaded.wide) loaded.ortho?.dispose?.();
+    loaded.ortho = got.tex;
+    loaded.orthoBox = got.box;
+    loaded.orthoMpp = got.metresPerPixel;
+    if (surfaceMesh) {
+      const u = surfaceMesh.material.uniforms;
+      u.uOrtho.value = got.tex;
+      u.uHasOrtho.value = 1;
+      u.uPatch.value = patchUv();
+      u.uWide.value = loaded.wide ?? null;
+      u.uHasWide.value = loaded.wide ? 1 : 0;
+    }
+    cloudOrtho();
+    render();
   }
 
   // Where the drape sits, as the tile-wide UV rect the shader needs.
@@ -516,6 +526,9 @@ export function createScene3D(canvas) {
       uniforms: {
         uOrtho: { value: loaded.ortho ?? null },
         uHasOrtho: { value: loaded.ortho ? 1 : 0 },
+        // The whole crop at the first drape's resolution, under the patch.
+        uWide: { value: loaded.wide ?? null },
+        uHasWide: { value: loaded.wide ? 1 : 0 },
         // Which part of the tile the picture covers, in the tile's own 0..1
         // UV space: origin then size. The whole tile is (0,0,1,1); a patch
         // draped at a higher zoom is a smaller rect inside it.
@@ -543,6 +556,8 @@ export function createScene3D(canvas) {
         uniform sampler2D uOrtho;
         uniform int uHasOrtho;
         uniform vec4 uPatch;
+        uniform sampler2D uWide;
+        uniform int uHasWide;
         uniform sampler2D uHeat;
         uniform vec4 uHeatBox;
         uniform float uHeatOn;
@@ -558,14 +573,16 @@ export function createScene3D(canvas) {
           // No photo here means most of the country outside the towns, and
           // then the classification stands in -- one palette, KIND_COLOUR,
           // arriving as a vertex colour so it is not written twice.
-          // The picture covers a patch of the tile, not always the whole of
-          // it, so the tile-wide UV is mapped into the patch. Outside it the
-          // clamp would smear the edge pixel across the rest of the ground, so
-          // the classification colour stands in instead -- honest, and it is
-          // ground you are not looking at.
+          // Two layers: the whole crop at the first drape's resolution, and
+          // the sharp patch fetched for what the camera is looking at. It was
+          // the patch alone, so zooming in replaced the photo everywhere else
+          // with the classification colours -- an island of picture in a
+          // grey-green field (Kadzielnia, 2026-11-17).
           vec2 pUv = (vUv - uPatch.xy) / uPatch.zw;
           bool inPatch = pUv.x >= 0.0 && pUv.x <= 1.0 && pUv.y >= 0.0 && pUv.y <= 1.0;
-          vec3 base = (uHasOrtho == 1 && inPatch) ? texture2D(uOrtho, pUv).rgb : vColor;
+          vec3 base = vColor;
+          if (uHasWide == 1) base = texture2D(uWide, vUv).rgb;
+          if (uHasOrtho == 1 && inPatch) base = texture2D(uOrtho, pUv).rgb;
 
           // Cells nothing was measured in -- the river, mostly, and 38% of
           // this tile -- read as a flat sheet, and saying so is better than
@@ -2381,6 +2398,8 @@ export function createScene3D(canvas) {
         uniform sampler2D uOrtho;
         uniform int uHasOrtho;
         uniform vec4 uPatch;
+        uniform sampler2D uWide;
+        uniform int uHasWide;
         attribute float aHeat;
         attribute float aSel;
         uniform float uSize, uScale;
@@ -3642,16 +3661,7 @@ export function createScene3D(canvas) {
       bare: g.source !== 'dgt',
     };
     const next = { key, meta, base: meta.base, height, kind, ortho: null, buildings: [], fromTerrain: true };
-    onStatus('Draping the map…');
-    onLoading({ stage: 'Draping the map imagery…', frac: null });
-    try {
-      const got = await basemapTexture(meta);
-      next.ortho = got?.tex ?? null;
-      next.orthoBox = got?.box ?? null;
-      next.orthoMpp = got?.metresPerPixel ?? null;
-    } catch (e) {
-      console.warn('the map could not be draped:', e);
-    }
+    Object.assign(next, await drape(meta));
     loaded = next;
     return loaded;
   }
@@ -3694,15 +3704,7 @@ export function createScene3D(canvas) {
     };
     const next = { key, meta, base: 0, height: new Uint16Array(N * N), kind: new Uint8Array(N * N).fill(1),
       ortho: null, buildings: [], fromTerrain: true };
-    onLoading({ stage: 'Draping the map imagery…', frac: null });
-    try {
-      const got = await basemapTexture(meta);
-      next.ortho = got?.tex ?? null;
-      next.orthoBox = got?.box ?? null;
-      next.orthoMpp = got?.metresPerPixel ?? null;
-    } catch (e) {
-      console.warn('the map could not be draped:', e);
-    }
+    Object.assign(next, await drape(meta));
     loaded = next;
     return loaded;
   }
@@ -3918,14 +3920,16 @@ export function createScene3D(canvas) {
     onLoading({ stage: 'Draping the map imagery…', frac: null });
     try {
       const got = await basemapTexture(meta);
-      return { ortho: got?.tex ?? null, orthoBox: got?.box ?? null, orthoMpp: got?.metresPerPixel ?? null };
+      // The first drape is the whole crop, and it stays as the WIDE layer
+      // under every sharper patch drawn later (setPatch).
+      return { wide: got?.tex ?? null, ortho: got?.tex ?? null, orthoBox: got?.box ?? null, orthoMpp: got?.metresPerPixel ?? null };
     } catch (e) {
       // Classification colours instead, which is no less true -- but say so.
       // A bare catch here hid a ReferenceError through several rounds of
       // testing, and "the picture is missing" is indistinguishable from "this
       // ground has no picture" unless the error is spoken.
       console.warn('the map could not be draped:', e);
-      return { ortho: null };
+      return { wide: null, ortho: null };
     }
   }
 
@@ -4398,21 +4402,21 @@ export function createScene3D(canvas) {
       groundSpec = spec ?? null;
       const now = groundSpec?.url?.(0, 0, 0) ?? null;
       if (was === now || !loaded || !renderer) return;
-      const got = await basemapTexture(loaded.meta, loaded.orthoBox)
-        .catch((e) => { console.warn('re-drape failed:', e); return null; });
-      if (!got) return;
-      loaded.ortho?.dispose?.();
-      loaded.ortho = got.tex;
-      loaded.orthoMpp = got.metresPerPixel;
-      const tex = got.tex;
-      // Swap the texture on the material rather than rebuilding the surface.
-      // buildSurface ends by re-framing the camera, so re-draping through it
-      // threw away whatever view you had orbited to -- for a change of
-      // basemap, which alters not one vertex.
-      if (surfaceMesh) {
-        surfaceMesh.material.uniforms.uOrtho.value = tex;
-        surfaceMesh.material.uniforms.uHasOrtho.value = 1;
+      // Both layers, the wide one and the patch in view. Swapped on the
+      // material rather than by rebuilding the surface: buildSurface ends by
+      // re-framing the camera, so re-draping through it threw away whatever
+      // view you had orbited to -- for a change of basemap, which alters not
+      // one vertex.
+      const fail = (e) => { console.warn('re-drape failed:', e); return null; };
+      const [wide, patch] = await Promise.all([
+        basemapTexture(loaded.meta).catch(fail),
+        basemapTexture(loaded.meta, loaded.orthoBox).catch(fail),
+      ]);
+      if (wide) {
+        if (loaded.wide !== loaded.ortho) loaded.wide?.dispose?.();
+        loaded.wide = wide.tex;
       }
+      if (patch) setPatch(patch);
       cloudOrtho();
       render();
     },

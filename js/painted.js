@@ -110,29 +110,45 @@ export function planWithPaint(site, p, cam, stations) {
 // Poland's grid for painting: the survey view's own heights as the surface
 // (scene3d surfaceGrid), GUGiK's NMT as the bare earth (terrain.js withBare).
 // Portugal's DGT is both in one file; this assembles the same thing from two.
-// Rebuilt when the view's heights are; `update` resolves true when a new grid
-// arrived, so the caller replans.
+// Rebuilt when the view's heights are. `update(view)` resolves true when a
+// new grid arrived, so the caller replans. It is asked on every replan, so it
+// compares the heights' version before copying them (350k cells at
+// Cybulskiego), and a fetch already in flight is shared, not started again.
 export function createPolandGround({ service, headers, fetch = globalThis.fetch?.bind(globalThis) }) {
   let current = null;   // { key, grid }
+  let pending = null;   // { key, job }
+  let tried = null;     // the last heights version asked about, answered or not
+  async function build(surface) {
+    // GUGiK's NMT is Poland's: anywhere else the request is a PUWG92 box 27
+    // degrees off its meridian, and the stroke's plan waited ~50 s on it.
+    if (!surface || !inPoland(surface.home.lat, surface.home.lon)) return false;
+    const req = nmtRequestFor(surface, service());
+    if (!req) return false;
+    try {
+      const r = await fetch(req.url, { headers: headers() });
+      if (!r.ok) return false;
+      const grid = withBare(surface, { ...parseAsciiGrid(await r.text()), toGrid: toPuwg92 });
+      if (!grid) return false;
+      current = { key: surface.key, grid };
+      return true;
+    } catch {
+      // No bare earth, no wall or slope plan: the outline and its orbit stand.
+      return false;
+    }
+  }
   return {
     grid: () => current?.grid ?? null,
-    async update(surface) {
-      // GUGiK's NMT is Poland's: anywhere else the request is a PUWG92 box 27
-      // degrees off its meridian, and the stroke's plan waited ~50 s on it.
-      if (!surface || !inPoland(surface.home.lat, surface.home.lon) || current?.key === surface.key) return false;
-      const req = nmtRequestFor(surface, service());
-      if (!req) return false;
-      try {
-        const r = await fetch(req.url, { headers: headers() });
-        if (!r.ok) return false;
-        const grid = withBare(surface, { ...parseAsciiGrid(await r.text()), toGrid: toPuwg92 });
-        if (!grid) return false;
-        current = { key: surface.key, grid };
-        return true;
-      } catch {
-        // No bare earth, no wall or slope plan: the outline and its orbit stand.
-        return false;
-      }
+    update(view) {
+      if (!view?.surfaceGrid) return Promise.resolve(false);
+      // Once per version: outside Poland, or with the service down, the
+      // answer for these heights will not change until they do.
+      const key = `${view.heightsVersion()}`;
+      if (pending?.key === key) return pending.job;
+      if (tried === key) return Promise.resolve(false);
+      tried = key;
+      const job = build(view.surfaceGrid()).finally(() => { if (pending?.job === job) pending = null; });
+      pending = { key, job };
+      return job;
     },
   };
 }

@@ -3071,6 +3071,24 @@ console.log('\nPoland: LiDAR surface + NMT bare earth, one grid (js/terrain.js w
        && mission.passes.map((q) => q.name).join() === 'Establishing orbit,Facade', mission.passes.map((q) => q.name).join());
     const plain = planWithPaint(site, { ...DEFAULTS }, CAMERAS.mini5pro, null);
     ok('no paint: the plain plan', plain.stations === null && plain.mission.passes.some((q) => q.name !== 'Facade'));
+    // Asked on every replan: one fetch per heights version, shared while in
+    // flight, and no copy of the heights at all for a version already tried.
+    const { createPolandGround } = await import('../js/painted.js');
+    let fetches = 0; let copies = 0; let version = 1;
+    const nmt = `ncols ${B}\nnrows ${B}\nxllcorner ${bare.e0}\nyllcorner ${bare.n0}\ncellsize 5\n` + Array.from({ length: B }, () => Array(B).fill('119.8').join(' ')).join('\n') + '\n';
+    const pg = createPolandGround({ service: () => 'http://svc', headers: () => ({}),
+      fetch: async () => { fetches++; await new Promise((r) => setTimeout(r, 5)); return { ok: true, text: async () => nmt }; } });
+    const view = { heightsVersion: () => version, surfaceGrid: () => { copies++; return { ...surface, key: `${version}`, home: at(90, 60) }; } };
+    const both = await Promise.all([pg.update(view), pg.update(view)]);
+    ok('two replans during one fetch share it', fetches === 1 && copies === 1 && both.join() === 'true,true');
+    ok('and the same heights are not asked about again', (await pg.update(view)) === false && fetches === 1 && copies === 1);
+    version = 2;
+    ok('new heights are', (await pg.update(view)) === true && fetches === 2 && pg.grid() !== null);
+    const abroad = createPolandGround({ service: () => 'http://svc', headers: () => ({}), fetch: async () => { fetches++; return { ok: false }; } });
+    const lagos = { heightsVersion: () => 7, surfaceGrid: () => { copies++; return { ...surface, key: '7', home: { lat: 37.09, lon: -8.67 } }; } };
+    const c0 = copies; const f0 = fetches;
+    await abroad.update(lagos); await abroad.update(lagos);
+    ok('outside Poland: no fetch, and the heights copied once, not per replan', fetches === f0 && copies === c0 + 1 && abroad.grid() === null);
   }
 }
 

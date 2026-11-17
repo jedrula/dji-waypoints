@@ -208,7 +208,7 @@ async function lidarView() {
       renderFix();
       // Paint restored from a reload is planned before the survey is there to
       // give it a bare earth; when it arrives, plan the wall or slope again.
-      if (state.paint?.length) polandGround.update(lidar.surfaceGrid()).then((got) => { if (got) computePlan(); });
+      if (state.paint?.length) polandGround.update(lidar).then((got) => { if (got) computePlan(); });
     });
     lidar.setCollision(collideOn);
     lidar.setClearance(clearance());
@@ -2715,7 +2715,7 @@ $('tipPaint').addEventListener('click', async () => {
 async function paintToSite(cells) {
   const got = paintedSite(cells);
   if (!got) return;
-  await polandGround.update(lidar?.surfaceGrid?.());
+  await polandGround.update(lidar);
   // Auto-fit's altitudes and rings mean nothing to a wall (js/painted.js).
   if (wallOf(cells)) tuned = true;
   detailBaseAlt = null;

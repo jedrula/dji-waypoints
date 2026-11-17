@@ -1096,14 +1096,7 @@ export function createScene3D(canvas) {
     if (!viewSet) {
       frameCamera();
       viewSet = { lat0: frame.lat0, lon0: frame.lon0, datum };
-    } else if (viewSet.lat0 !== frame.lat0 || viewSet.lon0 !== frame.lon0 || viewSet.datum !== datum) {
-      const o = frame.toLocal(viewSet.lat0, viewSet.lon0);
-      const shift = new THREE.Vector3(o.x, viewSet.datum - datum, -o.y);
-      camera.position.add(shift);
-      controls.target.add(shift);
-      controls.update();
-      viewSet = { lat0: frame.lat0, lon0: frame.lon0, datum };
-    }
+    } else keepView(frame, datum);
   }
 
   // Overhead lines, at the height the voltage implies, over the ground that is
@@ -3965,20 +3958,29 @@ export function createScene3D(canvas) {
     return out;
   }
 
-  // The camera rides along when the frame moves. Everything drawn is about to
-  // be rebuilt in the new frame, and a camera left at the old numbers looked
-  // at a spot the new origin's offset away -- the view leapt on the first
-  // brush stamp (it makes the plan, the plan brings its own origin), and the
-  // rest of the stroke landed on whatever was under the cursor then: three
-  // blocks smeared together at Lagos, 2026-11-13.
-  function carryCamera(from, to) {
+  // The camera rides along when the frame or the datum moves: the view is
+  // kept, moved by however far the origin and the datum moved, so the same
+  // ground stays under the cursor. A camera left at the old numbers looked at
+  // a spot the new origin's offset away -- the view leapt on the first brush
+  // stamp (it makes the plan, the plan brings its own origin), and the rest of
+  // the stroke landed on whatever was under the cursor then: three blocks
+  // smeared together at Lagos, 2026-11-13.
+  //
+  // ONE owner, keyed on the frame the camera's numbers are in (viewSet). The
+  // move was made twice -- by setMission for the mesh and by buildSurface for
+  // the LiDAR and the terrain -- and over the latter both ran, so the first
+  // plan moved the camera twice the frame's move and the view landed 97 m off
+  // what you were looking at: Lagos, 2026-11-17, "the view jumps".
+  function keepView(frame, datum = viewSet?.datum ?? 0) {
     if (!camera || !controls) return;
-    const a = proj.fwd(from.lat0, from.lon0);
-    const b = proj.fwd(to.lat0, to.lon0);
-    const shift = new THREE.Vector3(a.east - b.east, 0, -(a.north - b.north));
+    if (!viewSet) { viewSet = { lat0: frame.lat0, lon0: frame.lon0, datum }; return; }
+    if (viewSet.lat0 === frame.lat0 && viewSet.lon0 === frame.lon0 && viewSet.datum === datum) return;
+    const o = frame.toLocal(viewSet.lat0, viewSet.lon0);
+    const shift = new THREE.Vector3(o.x, viewSet.datum - datum, -o.y);
     camera.position.add(shift);
     controls.target.add(shift);
     controls.update();
+    viewSet = { lat0: frame.lat0, lon0: frame.lon0, datum };
   }
 
   // Everything drawn from a flight, gone with it. Not the capture: it is not
@@ -4038,7 +4040,11 @@ export function createScene3D(canvas) {
     // Only the first time. Leaving the view and coming back used to reset the
     // camera, so any trip to the map to click something cost you the angle
     // you had lined up.
-    if (first) { frameCamera(); framedMesh = true; }
+    if (first) {
+      frameCamera();
+      framedMesh = true;
+      viewSet = { lat0: c.lat0, lon0: c.lon0, datum: 0 };   // a mesh's heights are from its own zero
+    }
     onLoading(null);
     showMesh();
     // The survey's trees on top (buildCloud), after the mesh is up.
@@ -4106,7 +4112,7 @@ export function createScene3D(canvas) {
       // meridian convergence -- under a centimetre over the 700 m these tiles
       // are allowed to spread.
       if (m && was && anchor && !mission && moved) rebaseMesh(was, m.frame);
-      if (m && was && moved) carryCamera(was, m.frame);
+      if (m && was && moved) keepView(m.frame);
       mission = m;
       // Only a real flight replaces the anchor. setMission(null) arrives on
       // every replan of an empty site -- the app clears the plan when the last

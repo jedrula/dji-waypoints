@@ -156,7 +156,6 @@ let lidar = null;
 // In Portugal the ground comes through the heights service (DGT's LiDAR,
 // js/terrain.js), so every loader is told where that is.
 const terrain = createTerrain({ service: serviceUrl, headers: serviceHeaders });
-let terrainClearedAt = -1;   // the terrain grid ensureClear last ran for
 
 // And a third, for the survey view to paint on outside Poland (lidarView).
 const paintGround = createTerrain({ service: serviceUrl, headers: serviceHeaders });
@@ -1326,33 +1325,25 @@ function computePlan() {
 // Fetch the terrain under a flight outside Poland, and replan once it lands.
 //
 // The replan is what puts the ground into the plan rather than only into the
-// warning: surveyFloor hands the planner a floor from it, and the adjuster
-// (ensureClear, once per grid so an unfixable plan is reported rather than
-// retried forever) lifts what still strikes. If the service is down or the
+// warning: surveyFloor hands the planner a floor from it, and the replan's
+// settle (ensureClear) lifts what still strikes. If the service is down or the
 // site is off the model, nothing happens -- the plan stays exactly what it was
 // before this existed, unchecked, and nothing on screen claims otherwise.
+//
+// CC BY 4.0 and the others: the licence's one condition is the credit. A SITR
+// grid has TINITALY in its sea cells. Leaflet dedupes the strings, so a second
+// grid does not add them twice.
+const TINITALY_CREDIT = 'Terrain: <a href="https://doi.org/10.13127/tinitaly/1.1">TINITALY/1.1</a>, INGV (CC BY 4.0)';
+const TERRAIN_CREDITS = {
+  tinitaly: [TINITALY_CREDIT],
+  sitr: [TINITALY_CREDIT, 'Terrain: <a href="https://www.sitr.regione.sicilia.it/">SITR</a>, Regione Siciliana'],
+  dgt: ['LiDAR: <a href="https://www.dgterritorio.gov.pt/">DGT</a> 2024'],
+};
 function syncTerrain(m) {
   terrain.ensure(m).then((changed) => {
     if (!changed || !state.mission) return;
-    // CC BY 4.0: the licence's one condition is the credit. Leaflet dedupes
-    // the string, so a second grid does not add it twice.
-    if (terrain.source() !== 'dgt') {
-      map.attributionControl.addAttribution(
-        'Terrain: <a href="https://doi.org/10.13127/tinitaly/1.1">TINITALY/1.1</a>, INGV (CC BY 4.0)');
-    }
-    if (terrain.source() === 'sitr') {
-      map.attributionControl.addAttribution(
-        'Terrain: <a href="https://www.sitr.regione.sicilia.it/">SITR</a>, Regione Siciliana');
-    }
-    if (terrain.source() === 'dgt') {
-      map.attributionControl.addAttribution(
-        'LiDAR: <a href="https://www.dgterritorio.gov.pt/">DGT</a> 2024');
-    }
+    for (const c of TERRAIN_CREDITS[terrain.source()] ?? []) map.attributionControl.addAttribution(c);
     computePlan();
-    if (state.terrain?.hits && terrain.version() !== terrainClearedAt) {
-      terrainClearedAt = terrain.version();
-      ensureClear();
-    }
   });
 }
 

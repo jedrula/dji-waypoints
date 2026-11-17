@@ -524,21 +524,25 @@ function objectPass(g) {
     const step = Math.max(0.4, frameWidth * (1 - frontOverlap));
     const n = Math.max(MIN_PER_RING_OBJ, Math.min(MAX_PER_RING_OBJ,
       Math.ceil((2 * Math.PI * ringR) / step)));
+    const ring = [];
     for (let i = 0; i < n; i++) {
       // Offset alternate rings by half a step so they do not stack identically.
       const ang = (2 * Math.PI * (i + (ri % 2) * 0.5)) / n;
-      const px = cx + ringR * Math.sin(ang);
-      const py = cy + ringR * Math.cos(ang);
-      // Where something stands beside the ring, this station alone goes over it
-      // -- a neighbour tapped, and the survey where there is one.
-      const ll = f.toLatLon(px, py);
-      const z = Math.max(h, floorAt(px, py), surfaceFloor ? surfaceFloor(ll.lat, ll.lon) : 0);
+      const x = cx + ringR * Math.sin(ang);
+      const y = cy + ringR * Math.cos(ang);
+      ring.push({ x, y, ...f.toLatLon(x, y), z: h });
+    }
+    // Where something stands beside the ring, the stations near it go over it
+    // -- a neighbour tapped, and the survey where there is one -- and so does
+    // every leg between them (floorLegs).
+    floorLegs(ring, (q) => Math.max(floorAt(q.x, q.y), surfaceFloor ? surfaceFloor(q.lat, q.lon) : 0));
+    ring.forEach((q, i) => {
       // Aim from the height actually flown, or a lifted station keeps the tilt
       // of the height it was lifted from and points past the thing.
-      const aimed = -(Math.atan2(z - aimZ, ringR) * 180) / Math.PI;
+      const aimed = -(Math.atan2(q.z - aimZ, ringR) * 180) / Math.PI;
       pts.push({
-        ...f.toLatLon(px, py),
-        alt: z,
+        lat: q.lat, lon: q.lon,
+        alt: q.z,
         pitch: pitchOverride ?? Math.round(
           Math.max(cam.minGimbalPitch, Math.min(cam.maxGimbalPitch, aimed)) * 10,
         ) / 10,
@@ -547,7 +551,7 @@ function objectPass(g) {
         pass: 'orbit',
         lineStart: i === 0,
       });
-    }
+    });
   }
   // `r` is the framing distance the rings hold as a SLANT; `radii` is how wide
   // the circles actually are, which is the number you see on the map and the
@@ -560,6 +564,42 @@ function objectPass(g) {
 // the thing, each station lifted to the survey's floor beside it (the same
 // hop over a crown the dome makes), camera aimed at the middle. Closer than
 // the dome by the whole span -- the close-up the dome cannot give.
+// A closed ring of stations ({ x, y, lat, lon, z }), each lifted to the floor
+// where it stands AND to the floor along the legs either side of it. Floored
+// at the stations alone, a ring on a hillside was clear at every station and
+// struck between them: the straight leg from one to the next cuts the slope.
+// Capo Calava, 2026-11-17: 7 ring legs within 4 m of the ground, and no
+// detail notch could clear it, because the adjuster lifts rings and the
+// altitude and nothing it moved reached a tight ring's legs. Both ends of a
+// leg rise to the highest floor sampled on it, so the whole straight leg
+// stands at least there. Samples every LEG_SAMPLE_M: every floor this is given
+// covers the ground within the clearance + 1 m of the sample, and the flight
+// check asks about the ground within the clearance of each point -- so every
+// point must be within 1 m of a sample, hence 2 m apart. At 3 m a ridge test
+// slipped through by 0.15 m. Only ever lifts: it errs high, never into
+// anything.
+const LEG_SAMPLE_M = 2;
+function floorLegs(ring, floorOf) {
+  for (const q of ring) q.z = Math.max(q.z, floorOf(q));
+  const n = ring.length;
+  if (n < 2) return;
+  const need = ring.map((q) => q.z);
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    const k = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / LEG_SAMPLE_M));
+    let top = -Infinity;
+    for (let s = 1; s < k; s++) {
+      const t = s / k;
+      top = Math.max(top, floorOf({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
+        lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t }));
+    }
+    need[i] = Math.max(need[i], top);
+    need[(i + 1) % n] = Math.max(need[(i + 1) % n], top);
+  }
+  ring.forEach((q, i) => { q.z = need[i]; });
+}
+
 function tightRing({ subject, f, cam, frontOverlap, clearance, surfaceFloor }) {
   const { x: cx, y: cy, height: H, span } = subject;
   const aimZ = H / 2;
@@ -570,24 +610,26 @@ function tightRing({ subject, f, cam, frontOverlap, clearance, surfaceFloor }) {
   const step = Math.max(0.4, 2 * range * Math.tan(view.h / 2) * (1 - frontOverlap));
   const n = Math.max(MIN_PER_RING_OBJ, Math.min(24, Math.ceil((2 * Math.PI * radius) / step)));
   const centre = f.toLatLon(cx, cy);
-  const pts = [];
+  const ring = [];
   for (let i = 0; i < n; i++) {
     const ang = (2 * Math.PI * i) / n;
-    const px = cx + radius * Math.sin(ang);
-    const py = cy + radius * Math.cos(ang);
-    const ll = f.toLatLon(px, py);
-    const z = Math.max(base, surfaceFloor(ll.lat, ll.lon));
-    const aimed = -(Math.atan2(z - aimZ, radius) * 180) / Math.PI;
-    pts.push({
-      ...ll,
-      alt: z,
+    const x = cx + radius * Math.sin(ang);
+    const y = cy + radius * Math.cos(ang);
+    ring.push({ x, y, ...f.toLatLon(x, y), z: base });
+  }
+  floorLegs(ring, (q) => surfaceFloor(q.lat, q.lon));
+  const pts = ring.map((q, i) => {
+    const aimed = -(Math.atan2(q.z - aimZ, radius) * 180) / Math.PI;
+    return {
+      lat: q.lat, lon: q.lon,
+      alt: q.z,
       pitch: Math.round(Math.max(cam.minGimbalPitch, Math.min(cam.maxGimbalPitch, aimed)) * 10) / 10,
       heading: { mode: 'towardPOI', poi: centre },
       photo: true,
       pass: 'tight',
       lineStart: i === 0,
-    });
-  }
+    };
+  });
   return pts;
 }
 

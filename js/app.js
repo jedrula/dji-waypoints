@@ -2950,7 +2950,7 @@ function applyDetail(wanted) {
     if (safe) break;
   }
   if (!safe) {
-    toast('No plan here stays clear of the survey — paint less of the trees, or lower the clearance.');
+    toast('No plan here stays clear of what the survey measured — capture less of it, or lower the clearance.');
     renderDetail();
     return;
   }

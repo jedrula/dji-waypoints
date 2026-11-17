@@ -270,6 +270,35 @@ ok('two taps outline nothing, so they are two things',
      `${alts.filter((z) => z < 8).length} of ${alts.length}`);
 }
 
+// A ring on a hillside: every station floored is not enough, the leg between
+// two of them cuts the slope (Capo Calava, 2026-11-17: 7 legs within 4 m).
+// Along every leg of every ring, the straight line must stand on the floor.
+{
+  const { frame: fr } = await import('../js/geo.js');
+  const F = fr(38.19, 14.91);
+  // A ridge, and the floor shaped like every one the app hands the planner:
+  // the tallest ground within the clearance + 1 m, plus the clearance.
+  const CLR = 4;
+  const groundAt = (x) => 30 - Math.abs(x) * 0.8;
+  const ridge = (lat, lon) => { const { x } = F.toLocal(lat, lon); return groundAt(Math.max(0, Math.abs(x) - (CLR + 1))) + CLR; };
+  const m = planMission({ points: [{ lat: 38.19, lon: 14.91, height: 10 }, { lat: 38.19001, lon: 14.91002, height: 10 },
+    { lat: 38.19003, lon: 14.91001, height: 10 }] },
+    { ...DEFAULTS, nadir: false, establish: false, orbit: true, orbitRings: 2, surfaceFloor: ridge, subjectClearance: CLR }, cam);
+  const ring = m.waypoints.filter((w) => w.pass === 'orbit' || w.pass === 'tight');
+  // What the flight check asks of every point: the clearance above the ground
+  // within the clearance of it.
+  let worst = Infinity;
+  for (let i = 1; i < ring.length; i++) {
+    const a = ring[i - 1]; const b = ring[i];
+    if (a.pass !== b.pass) continue;
+    for (let t = 0; t <= 1; t += 0.05) {
+      const { x } = F.toLocal(a.lat + (b.lat - a.lat) * t, a.lon + (b.lon - a.lon) * t);
+      worst = Math.min(worst, a.alt + (b.alt - a.alt) * t - (groundAt(Math.max(0, Math.abs(x) - CLR)) + CLR));
+    }
+  }
+  ok('no ring leg comes within the clearance of a ridge', worst >= -1e-6, `worst ${worst.toFixed(2)} m`);
+}
+
 // Nothing tall means nothing to orbit. A flat field is a grid job, and a ring
 // round it would photograph the horizon at a cost of a quarter of the battery.
 ok('a flat site gets no orbit at all',

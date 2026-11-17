@@ -1,8 +1,6 @@
 import { frame, distM, bearing } from './geo.js';
 import { footprint, gsdCm, fov } from './camera.js';
 import { footprintOf, bounds, centroid, circumradius, polygonArea, clipSegment, DEFAULT_SHAPE } from './shape.js';
-import { checkObstacles, aabbGap, pathBounds } from './collide.js';
-import { localPrisms, localOutline, ringWithin } from './prism.js';
 
 // A 3DGS-oriented capture over the points you tapped. Three passes, in this order:
 //   1. nadir grid         - metric backbone, gimbal -90
@@ -265,8 +263,8 @@ function clusterTaps(taps) {
   // A long gap is not enough on its own: the four corners of ONE long
   // building have one too. 16 x 60 m gives links of 16, 16 and 60, the 60 is
   // 3.7x the median, and it was cut -- two 16 m things at the ends, the 40 m
-  // of building between them neither orbited nor AVOIDED (hazardsOf groups
-  // the same way), and in simulation 16 of 160 ring cameras stood inside the
+  // of building between them neither orbited nor AVOIDED (the domes keep
+  // clear of the same list), and in simulation 16 of 160 ring cameras stood inside the
   // block (sim3dgs facade_ab, 2026-11-14). A cut that leaves two taps on one
   // side is that case: two taps outline no building, they are one edge of
   // it. So such a cut is refused and the pieces stay one thing -- a bigger
@@ -311,18 +309,12 @@ function clusterTaps(taps) {
   return [...groups.values()];
 }
 
-// Two questions, two answers, and conflating them was a safety bug.
-//
-// "What do I orbit and score" excludes anything imported from a map: eighty
-// street trees are eighty domes and no battery, and you did not ask for any of
-// them. "What must I not hit" excludes nothing -- and when those were the same
-// list, the domes stopped knowing that the imported buildings were there and
-// flew through them at three metres.
-function hazardsOf(local, hull, avoid = [], f) {
-  return subjectsOf(local, hull, avoid, f, { all: true });
-}
-
-export function subjectsOf(local, hull, avoid = [], f, { all = false } = {}) {
+// What gets a dome: each tall thing tapped or painted. The same list is what
+// every dome must not hit -- a ring rises over its neighbours' arcs (objectPass)
+// -- and what the coverage scorer grades as solid (coverage.js buildProxy).
+// Obstacles imported from a map were a second list beside it until 2026-11-17;
+// the survey (surfaceFloor) answers that question now, and better.
+function subjectsOf(local, hull) {
   const out = [];
   const tallTaps = local.filter((q) => (q.height ?? 0) > 0.5);
 
@@ -344,38 +336,16 @@ export function subjectsOf(local, hull, avoid = [], f, { all = false } = {}) {
         // whole thing, so it is the larger of the two.
         span: Math.max(b.x1 - b.x0, b.y1 - b.y0, 1),
         height: Math.max(...group.map((q) => q.height)),
-        kind: 'capture',
       });
     }
   } else {
     // One or two taps outline nothing, so each is a small thing of its own.
     for (const q of tallTaps) {
       out.push({ x: q.x, y: q.y, span: SUBJECT_SPAN, spanX: SUBJECT_SPAN, spanY: SUBJECT_SPAN,
-        height: q.height, kind: 'capture' });
+        height: q.height });
     }
   }
 
-  for (const o of avoid) {
-    if ((o.height ?? 0) <= 0.5) continue;
-    const span = o.span ?? SUBJECT_SPAN;
-    // Imported from a map rather than tapped: still something to fly around,
-    // never something to fly around FOR.
-    if (!all && o.capture === false) continue;
-    out.push({
-      ...f.toLocal(o.lat, o.lon),
-      span,
-      spanX: o.spanX ?? span,
-      spanY: o.spanY ?? span,
-      // Its whole outline and the box round it, when it has one. `span` still
-      // says how far out an orbit must stand; this says where that orbit has to
-      // climb. Not cut into convex pieces: nothing here runs a search that
-      // needs convexity, and cutting an outline up per candidate plan was
-      // seconds of the auto-fit search's time.
-      outline: localOutline(o, f),
-      height: o.height,
-      kind: 'obstacle',
-    });
-  }
   return out;
 }
 
@@ -387,10 +357,7 @@ export function subjectsOf(local, hull, avoid = [], f, { all = false } = {}) {
 // between them. What a reconstruction wants is angular diversity per surface,
 // and that is a thing-shaped question -- so every tall thing you tapped gets
 // its own ring, sized to itself.
-//
-// Obstacles are tall things too. You marked them so the aircraft would go
-// round them, and going round them is precisely the flight that photographs
-// them, so they are subjects here as well: one tap does both jobs.
+
 // How wide a tapped thing is assumed to be when nothing says otherwise. A tap
 // says where and how tall, not how wide; a genuinely wide thing is several taps.
 const SUBJECT_SPAN = 6;
@@ -454,33 +421,22 @@ function objectPass(g) {
   // subject's own span, so it passes much closer to the middle than r does.
   const reach = r + clearance;
   const inReach = others.filter((o) => {
-    const bx = o.outline ? o.outline.min.x : o.x - (o.spanX ?? o.span) / 2;
-    const bX = o.outline ? o.outline.max.x : o.x + (o.spanX ?? o.span) / 2;
-    const by = o.outline ? o.outline.min.y : o.y - (o.spanY ?? o.span) / 2;
-    const bY = o.outline ? o.outline.max.y : o.y + (o.spanY ?? o.span) / 2;
+    const bx = o.x - (o.spanX ?? o.span) / 2;
+    const bX = o.x + (o.spanX ?? o.span) / 2;
+    const by = o.y - (o.spanY ?? o.span) / 2;
+    const bY = o.y + (o.spanY ?? o.span) / 2;
     // How near the box gets to the centre of the rings.
     const nx = Math.max(bx - cx, 0, cx - bX);
     const ny = Math.max(by - cy, 0, cy - bY);
     return Math.hypot(nx, ny) <= reach;
   });
 
-  // Called for every point of every orbit, so the cheap question comes first:
-  // almost nothing is ever within the clearance of anything. An outline is
-  // asked about at all only once its own box says the point is close enough to
-  // be worth asking -- without that, one city block of import turned the
-  // altitude search into 37 seconds of edge distances.
+  // The lowest a station may fly for the neighbours: over the box of any one
+  // within the clearance. The survey's floor (surfaceFloor) is applied beside
+  // it, and is what knows about everything that was never tapped.
   const floorAt = (x, y) => {
     let z = 0;
     for (const o of inReach) {
-      if (o.outline) {
-        const { min, max, ring } = o.outline;
-        if (x < min.x - clearance || x > max.x + clearance
-            || y < min.y - clearance || y > max.y + clearance) continue;
-        // The outline, so an orbit climbs over the arc the thing actually
-        // stands under rather than the arc its bounding box covers.
-        if (ringWithin({ x, y }, ring, clearance)) z = Math.max(z, o.height + clearance);
-        continue;
-      }
       const gap = Math.hypot(Math.max(Math.abs(x - o.x) - (o.spanX ?? o.span) / 2, 0),
                              Math.max(Math.abs(y - o.y) - (o.spanY ?? o.span) / 2, 0));
       if (gap < clearance) z = Math.max(z, o.height + clearance);
@@ -574,7 +530,7 @@ function objectPass(g) {
       const px = cx + ringR * Math.sin(ang);
       const py = cy + ringR * Math.cos(ang);
       // Where something stands beside the ring, this station alone goes over it
-      // -- the mapped obstacles, and the survey where there is one.
+      // -- a neighbour tapped, and the survey where there is one.
       const ll = f.toLatLon(px, py);
       const z = Math.max(h, floorAt(px, py), surfaceFloor ? surfaceFloor(ll.lat, ll.lon) : 0);
       // Aim from the height actually flown, or a lifted station keeps the tilt
@@ -942,7 +898,7 @@ export function pointsFromRect(rect, height = 0) {
 // over the top between them. Returns the points in flying order, the pass
 // entries for the list, and the tallest thing's ring heights -- the only ones
 // the altitude scale shows and the 3D view can pin.
-function orbitPass({ subjects, hazards, f, cam, p }) {
+function orbitPass({ subjects, f, cam, p }) {
   // Nearest-first, so the route walks from one thing to the next rather than
   // criss-crossing the site between them.
   const order = [...subjects];
@@ -976,7 +932,7 @@ function orbitPass({ subjects, hazards, f, cam, p }) {
   // The vertical part is safe by construction: it rises from a station that
   // is already standing clear of its own subject. The horizontal part is at
   // transitZ, which clears the tallest thing on the site by the clearance.
-  const transitZ = Math.max(...hazards.map((q) => q.height)) + (p.subjectClearance ?? 2);
+  const transitZ = Math.max(...subjects.map((q) => q.height)) + (p.subjectClearance ?? 2);
   const overhead = (w, z = transitZ) => ({
     ...w, alt: z, photo: false, transit: true,
     heading: { mode: 'followWayline' }, pitch: -90, lineStart: false,
@@ -984,9 +940,8 @@ function orbitPass({ subjects, hazards, f, cam, p }) {
   for (const subject of visited) {
     const r = objectPass({
       subject,
-      // Everything solid except this thing itself -- including what was
-      // imported, which the rings must clear even though they never orbit it.
-      others: hazards.filter((o) => o !== subject
+      // Every other thing on the site: a ring rises over a neighbour's arc.
+      others: subjects.filter((o) => o !== subject
         && !(Math.abs(o.x - subject.x) < 0.01 && Math.abs(o.y - subject.y) < 0.01)),
       f, cam, frontOverlap: p.frontOverlap, rings,
       clearance: p.subjectClearance ?? 2, pitchOverride: p.orbitPitch,
@@ -1003,7 +958,7 @@ function orbitPass({ subjects, hazards, f, cam, p }) {
     // Andrzej: "why dont we do a regular or semi-regular smaller ring above
     // the drawn area at lower height". Only for something with an area to
     // be inside of, and only with the survey, which is what keeps it clear.
-    const tight = p.surfaceFloor && subject.kind === 'capture' && subject.span >= 8
+    const tight = p.surfaceFloor && subject.span >= 8
       ? tightRing({ subject, f, cam, frontOverlap: p.frontOverlap,
         clearance: p.subjectClearance ?? 2, surfaceFloor: p.surfaceFloor })
       : [];
@@ -1036,8 +991,6 @@ function orbitPass({ subjects, hazards, f, cam, p }) {
     flownRings.push(r.heights.length);
     if (!tallest || subject.height > tallest.subject.height) tallest = { subject, r };
   }
-  const nCap = visited.filter((q) => q.kind === 'capture').length;
-  const nObs = visited.length - nCap;
   // A dome squeezed between a raised floor and a short subject honestly flies
   // fewer rings than were asked for, so report what was flown.
   const ringTally = [...new Set(flownRings)].sort((a, b) => b - a)
@@ -1057,8 +1010,7 @@ function orbitPass({ subjects, hazards, f, cam, p }) {
     // that reads as "enormous" rather than as "the framing distance".
     detail: `${sameEverywhere ? `${flownRings[0]} ring${flownRings[0] === 1 ? '' : 's'} each`
       : `rings ${ringTally}`} · tallest ${tallest.subject.height.toFixed(0)} m`
-      + ` · r = ${Math.round(Math.max(...tallest.r.radii))} m`
-      + `${nObs ? ` · ${nCap} tapped, ${nObs} obstacles` : ''}`,
+      + ` · r = ${Math.round(Math.max(...tallest.r.radii))} m`,
   });
   // The altitude scale can only speak for one set of heights, so it speaks
   // for the tallest thing -- the one whose rings reach highest.
@@ -1075,7 +1027,6 @@ export function planMission(site, opts, cam) {
   const shape = site.shape ?? DEFAULT_SHAPE;
   // Marked to be flown around, and therefore also flown around -- which is the
   // flight that photographs them. See objectPass.
-  const avoid = site.obstacles ?? [];
 
   // Two passes at the frame, because the origin wants to be the middle of the
   // footprint and the footprint is not known until there is a frame to build it
@@ -1106,9 +1057,7 @@ export function planMission(site, opts, cam) {
   p.subjectHeight = opts.subjectHeight
     ?? local.reduce((h, q) => Math.max(h, q.height ?? 0), 0);
 
-  const subjects = subjectsOf(local, hull, avoid, f);
-  // Everything solid, imported or not. What the rings keep clear of.
-  const hazards = hazardsOf(local, hull, avoid, f);
+  const subjects = subjectsOf(local, hull);
 
   const fp = footprint(cam, p.altitude);
   const sideSpacing = Math.max(1, fp.across * (1 - p.sideOverlap));
@@ -1186,7 +1135,7 @@ export function planMission(site, opts, cam) {
     }
   }
   if (p.orbit && subjects.length) {
-    const o = orbitPass({ subjects, hazards, f, cam, p });
+    const o = orbitPass({ subjects, f, cam, p });
     add(o.pts);
     passes.push(...o.passes);
     orbitHeightsUsed = o.heights;
@@ -1372,7 +1321,7 @@ export function planMission(site, opts, cam) {
   return {
     params: p,
     cam,
-    site: { points, shape, obstacles: avoid },
+    site: { points, shape },
     subjects,                   // every tall thing, in local metres
     hull,                       // the footprint, in local metres
     points: local,              // the taps themselves, in local metres, with heights
@@ -1433,61 +1382,10 @@ export function proposePlan(site, base, cam, budget = {}) {
   const maxWp = budget.maxWaypoints ?? DJI_FLY_MAX_WAYPOINTS;
   const maxMin = budget.maxMinutes ?? (base.usableFlightMin ?? DEFAULTS.usableFlightMin);
 
-  // A plan that does not fly is not a fit, however cheap it is. Auto-fit used to
-  // ask only whether a mission fitted the battery and DJI Fly's waypoint cap,
-  // which over a statue in a courtyard picked the lowest altitude available and
-  // sent the grids straight through the twelve metre walls around it. The
-  // altitude search is exactly where that has to be caught: by the time the
-  // collision warning appears, the app has already recommended the flight.
-  const clearance = base.subjectClearance ?? DEFAULTS.subjectClearance ?? 2;
-  const boxes = (site.obstacles ?? []).filter((o) => (o.height ?? 0) > 0);
-
-  // The SAME geometry the app's own collision check uses. Squaring a box off
-  // here made auto-fit measure a 40 x 12 m building as a 12 m square, bless an
-  // altitude, and hand back a plan the check then reported ten strikes
-  // against -- so an obstacle with an outline is cut into the same convex
-  // pieces here as there.
-  //
-  // Cut ONCE, though. This runs for every altitude the search tries, and every
-  // candidate shares a frame: the frame comes from the taps, and the search is
-  // only ever varying altitude, rings and shutter mode. Rebuilding the pieces
-  // per candidate was seconds of the search's time for the same answer, and the
-  // frame is checked rather than assumed.
-  let cut = null;
-  let cutFrame = null;
-  const piecesIn = (f) => {
-    if (cut && cutFrame.lat0 === f.lat0 && cutFrame.lon0 === f.lon0) return cut;
-    cutFrame = f;
-    cut = boxes.flatMap((o, i) => {
-      if (o.poly) return localPrisms({ ...o, id: `a${i}` }, f);
-      const c = f.toLocal(o.lat, o.lon);
-      const hx = (o.spanX ?? o.span ?? SUBJECT_SPAN) / 2;
-      const hy = (o.spanY ?? o.span ?? SUBJECT_SPAN) / 2;
-      return [{
-        id: `a${i}`,
-        min: { x: c.x - hx, y: c.y - hy, z: 0 },
-        max: { x: c.x + hx, y: c.y + hy, z: Math.max(0.1, o.height) },
-      }];
-    });
-    return cut;
-  };
-
-  const hits = (m) => {
-    if (!boxes.length) return false;
-    // Only what this flight could possibly reach. One box round the whole
-    // flight rejects the rest of the import in six subtractions each, and it
-    // cannot reject anything real: the box contains every leg, so a piece
-    // further from it than the clearance is further than the clearance from
-    // every leg. An import can be a thousand obstacles over half a kilometre
-    // and a site is seventy metres across.
-    const reach = pathBounds(m);
-    if (!reach) return false;
-    const near = piecesIn(m.frame).filter((b) => aabbGap(reach, b) < clearance);
-    return near.length
-      ? checkObstacles(m, near, { clearance, verdictOnly: true }).strikes > 0
-      : false;
-  };
-  const fits = (m) => m.stats.waypoints <= maxWp && m.stats.minutes <= maxMin && !hits(m);
+  // Whether a plan clears what stands on the site is the survey's question,
+  // asked after the fit (app.js ensureClear): the box search that stood here
+  // measured only obstacles imported from a map, and nothing imports any more.
+  const fits = (m) => m.stats.waypoints <= maxWp && m.stats.minutes <= maxMin;
 
   // Over flat ground one ring is enough -- the orbit is a supporting pass, and
   // there is no vertical subject to see from several elevations. The moment
@@ -1518,6 +1416,7 @@ export function proposePlan(site, base, cam, budget = {}) {
   // proposing 5 m to a pilot who had asked for 16 m of it, and the readout then
   // told them 5 m was too low. Two of this app's own answers disagreeing in one
   // box is worse than either of them being wrong.
+  const clearance = base.subjectClearance ?? DEFAULTS.subjectClearance ?? 2;
   const floorAlt = Math.max(clearance,
     hasHeight ? Math.max(3, Math.round(subjectHeight * 1.5)) : 20);
   const step = hasHeight ? 1 : 5;

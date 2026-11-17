@@ -811,14 +811,10 @@ function wireHazards() {
   return out;
 }
 
-// What the planner is given. No obstacles: it orbits the points you tapped and
-// avoids nothing, which is where this is meant to be until avoidance comes off
-// the survey. The wires are checked afterwards and reported, not flown around.
-const siteForPlanner = () => ({
-  points: site.capture(),
-  shape: $('shape').value,
-  obstacles: [],
-});
+// What the planner is given: the points and how to outline them. What stands
+// around them comes from the survey (surveyFloor), not from a list; the wires
+// are checked afterwards and reported, not flown around.
+const siteForPlanner = () => ({ points: site.capture(), shape: $('shape').value });
 
 /* ---------- placing and editing points ---------- */
 // One kind of point. There were two -- capture and obstacle, in their own tabs

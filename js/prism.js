@@ -177,7 +177,6 @@ export function earClip(ring) {
 // is the ring, the frame and the height, and the first two are the key while the
 // third is checked -- so a height edit is not served a stale answer.
 const pieces = new WeakMap();
-const outlines = new WeakMap();
 
 const fresh = (had, frame, height) => had && had.lat0 === frame.lat0
   && had.lon0 === frame.lon0 && had.height === height;
@@ -238,39 +237,6 @@ export function ringDist(p, ring) {
         && p.x < a.x + ((p.y - a.y) / (b.y - a.y)) * (b.x - a.x)) inside = !inside;
   }
   return inside ? 0 : best;
-}
-
-// Is the point within `limit` of the ring or inside it? The same walk, but it
-// stops the moment the answer is yes -- which is what the planner wants of it,
-// and what makes asking a hundred-edge outline about every point of every orbit
-// affordable. `ringDist` would have to finish the loop to say how far.
-export function ringWithin(p, ring, limit) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i];
-    const b = ring[j];
-    if (pointSegDist(p, a, b) < limit) return true;
-    if ((a.y > p.y) !== (b.y > p.y)
-        && p.x < a.x + ((p.y - a.y) / (b.y - a.y)) * (b.x - a.x)) inside = !inside;
-  }
-  return inside;
-}
-
-// The obstacle's whole outline in local metres, with the box round it. The box
-// is what makes asking about the outline affordable in a loop: a point that is
-// not even near the box cannot be near the outline inside it, and that is four
-// comparisons against a hundred edge distances.
-// Remembered on the same terms, because the altitude search re-plans for every
-// candidate and asks for the same outline every time.
-export function localOutline(o, frame) {
-  if (!Array.isArray(o.poly) || o.poly.length < 3) return null;
-  const height = o.height ?? 0;
-  const had = outlines.get(o.poly);
-  if (fresh(had, frame, height)) return had.outline;
-  const ring = localRing(o, frame);
-  const outline = { ring, ...boundsOf(ring, height) };
-  outlines.set(o.poly, { lat0: frame.lat0, lon0: frame.lon0, height, outline });
-  return outline;
 }
 
 // Inside a ring that may have reflex corners, by crossing number. The convex

@@ -65,32 +65,11 @@ export function segmentBoxDist(p0, p1, b) {
 // This is where the bounding box earns its keep now that it is no longer the
 // obstacle: a solid's box contains the solid, so the bound stays true and being
 // generous only means a few more exact measurements.
-export function aabbGap(s, b) {
+function aabbGap(s, b) {
   const dx = Math.max(b.min.x - s.max.x, 0, s.min.x - b.max.x);
   const dy = Math.max(b.min.y - s.max.y, 0, s.min.y - b.max.y);
   const dz = Math.max(b.min.z - s.max.z, 0, s.min.z - b.max.z);
   return Math.hypot(dx, dy, dz);
-}
-
-// One box round the whole flight, in the mission's own local metres. Anything
-// further from this than the clearance cannot come within the clearance of any
-// leg, because the box contains every leg -- which is what lets a caller drop
-// most of a city's worth of import before measuring anything.
-export function pathBounds(mission) {
-  const f = mission.frame;
-  const path = mission.exported ?? mission.waypoints ?? [];
-  if (!path.length) return null;
-  const lo = { x: Infinity, y: Infinity, z: Infinity };
-  const hi = { x: -Infinity, y: -Infinity, z: -Infinity };
-  for (const w of path) {
-    const l = f.toLocal(w.lat, w.lon);
-    const p = { x: l.x, y: l.y, z: w.alt };
-    for (const ax of ['x', 'y', 'z']) {
-      if (p[ax] < lo[ax]) lo[ax] = p[ax];
-      if (p[ax] > hi[ax]) hi[ax] = p[ax];
-    }
-  }
-  return { min: lo, max: hi };
 }
 
 // A leg is reported at its worst: `strike` if it goes through the box, `near`

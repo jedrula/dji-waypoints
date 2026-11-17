@@ -237,16 +237,6 @@ ok('two taps outline nothing, so they are two things',
      { lat: 50.061, lon: 19.931, height: 6 }, { lat: 50.0615, lon: 19.9318, height: 6 },
    ] }, { altitude: 30, nadir: false, oblique: false, surround: false }, cam)).length === 2);
 
-// An obstacle is a tall thing too: you marked it so the aircraft goes round it,
-// and going round it is the flight that photographs it.
-{
-  const withTree = planMission(
-    { points: site(houseRect, 8).points, obstacles: [{ lat: 50.0603, lon: 19.9308, height: 14, span: 6 }] },
-    { altitude: 30, nadir: false, oblique: false, surround: false }, cam);
-  ok('an obstacle earns a dome of its own', domesOf(withTree).length === 2);
-  ok('and is listed as a subject', withTree.subjects.filter((s) => s.kind === 'obstacle').length === 1);
-}
-
 // A bush standing beside a twenty metre tree. Lifting the WHOLE ring to clear
 // the tree is the obvious answer and it throws the dome away -- you end up
 // orbiting something three metres tall from twenty-five metres up, looking
@@ -254,8 +244,7 @@ ok('two taps outline nothing, so they are two things',
 {
   const CLEAR = 5;
   const bushByTree = planMission(
-    { points: [{ lat: 50.06, lon: 19.93, height: 3 }],
-      obstacles: [{ lat: 50.06, lon: 19.9301, height: 20, span: 6 }] },
+    { points: [{ lat: 50.06, lon: 19.93, height: 3 }, { lat: 50.06, lon: 19.9301, height: 20 }] },
     { altitude: 30, subjectClearance: CLEAR, nadir: false, oblique: false, surround: false }, cam);
   const dome = domesOf(bushByTree).find((d) => Math.abs(d[0].heading.poi.lon - 19.93) < 1e-4);
   const f = bushByTree.frame;
@@ -279,50 +268,6 @@ ok('two taps outline nothing, so they are two things',
   ok('so most of the dome keeps the close look it was flown for',
      alts.filter((z) => z < 8).length > alts.length / 2,
      `${alts.filter((z) => z < 8).length} of ${alts.length}`);
-}
-
-// The same rule against a block with a notch in it. The old answer put a box
-// round the whole thing, so the orbit climbed over the notch as well -- which is
-// a courtyard, and air. It has to climb over the limbs and stay low over the
-// gap, and the two are ten metres apart.
-{
-  const { ringDist, localRing } = await import('../js/prism.js');
-  const CLEAR = 5;
-  const M = 111132;
-  const MLON = 111320 * Math.cos((50.06 * Math.PI) / 180);
-  const at = (x, y) => [50.06 + y / M, 19.93 + x / MLON];
-  // 24 x 24 m with the north-east 12 x 12 m quadrant bitten out, and a bush
-  // standing in the bite.
-  const ell = [at(-12, -12), at(12, -12), at(12, 0), at(0, 0), at(0, 12), at(-12, 12)];
-  const bushInNotch = planMission(
-    { points: [{ lat: at(6, 6)[0], lon: at(6, 6)[1], height: 3 }],
-      obstacles: [{ lat: 50.06, lon: 19.93, height: 20, span: 24, spanX: 24, spanY: 24,
-                    poly: ell }] },
-    { altitude: 30, subjectClearance: CLEAR, nadir: false, oblique: false, surround: false }, cam);
-  const f2 = bushInNotch.frame;
-  const ring = localRing({ poly: ell }, f2);
-  const block = bushInNotch.subjects.find((q) => q.height === 20);
-  const stations = bushInNotch.waypoints.filter((w) => w.pass !== 'grid');
-
-  const overBlock = stations.filter((w) => {
-    const l = f2.toLocal(w.lat, w.lon);
-    return ringDist(l, ring) < CLEAR;
-  });
-  ok('a station beside the block is still lifted over it',
-     overBlock.length > 0 && overBlock.every((w) => w.alt >= block.height + CLEAR - 1e-6),
-     `${overBlock.length} beside it`);
-
-  // And the point of the outline: stations the BOX would have lifted, over a
-  // notch that has nothing in it.
-  const inBoxOnly = stations.filter((w) => {
-    const l = f2.toLocal(w.lat, w.lon);
-    const gapX = Math.max(Math.abs(l.x - block.x) - block.spanX / 2, 0);
-    const gapY = Math.max(Math.abs(l.y - block.y) - block.spanY / 2, 0);
-    return Math.hypot(gapX, gapY) < CLEAR && ringDist(l, ring) >= CLEAR;
-  });
-  ok('a station over the notch is not lifted, because the notch is air',
-     inBoxOnly.length > 0 && inBoxOnly.some((w) => w.alt < block.height),
-     `${inBoxOnly.length} over the notch`);
 }
 
 // Nothing tall means nothing to orbit. A flat field is a grid job, and a ring
@@ -1597,23 +1542,6 @@ console.log('\nthe shape a thing actually is');
   ok('and the distance is the closest piece, measured exactly',
      near(clear.obstacles[0].dist, Math.min(...perPiece), 1e-9));
 
-  // The altitude search has to measure against the same geometry as the check,
-  // or auto-fit blesses a plan the check then refuses. That bug has happened
-  // here before, with a 40 x 12 m building squared off to 12 m.
-  const withShape = _pp(
-    { points: pointsFromRect(rect, 3), shape: 'rect',
-      obstacles: [{ lat: (tall.north + tall.south) / 2, lon: (tall.east + tall.west) / 2,
-                    height: 80, span: 24, spanX: 24, spanY: 24,
-                    poly: tall.poly, north: tall.north, south: tall.south,
-                    east: tall.east, west: tall.west, capture: false }] },
-    { ...DEFAULTS, subjectClearance: 5 }, cam);
-  const chosen = withShape?.mission;
-  ok('auto-fit still returns a plan when a footprint is in the way', Boolean(chosen));
-  if (chosen) {
-    const verdict = checkObstacles(chosen, localPrisms(tall, chosen.frame), { clearance: 5 });
-    ok('and the plan it blesses is one the collision check agrees is clear',
-       verdict.strikes === 0, `${verdict.strikes} strikes`);
-  }
 }
 
 console.log('\nreading a survey tile');
@@ -1823,8 +1751,8 @@ console.log('\na painted area');
   const { planMission } = await import('../js/planner.js');
   const { CAMERAS } = await import('../js/camera.js');
   const plan = planMission({ points: got.points }, {}, CAMERAS.mini5pro);
-  ok('and the planner reads it as ONE thing', plan.subjects.filter((t) => t.kind === 'capture').length === 1,
-     `${plan.subjects.filter((t) => t.kind === 'capture').length} things`);
+  ok('and the planner reads it as ONE thing', plan.subjects.length === 1,
+     `${plan.subjects.length} things`);
 
   const flat = paintedSite(cells.map((c) => ({ ...c, y: 5 })));
   ok('flat paint never goes under the default height', flat.points.every((p) => p.height === DEFAULT_POINT_HEIGHT));
@@ -2480,7 +2408,7 @@ console.log('\ncontroller bridge');
     return { points: [
       { lat: 51 - dLat, lon: 17 - dLon, height: h }, { lat: 51 - dLat, lon: 17 + dLon, height: h },
       { lat: 51 + dLat, lon: 17 + dLon, height: h }, { lat: 51 + dLat, lon: 17 - dLon, height: h },
-    ], obstacles: [], shape: 'hull' };
+    ], shape: 'hull' };
   };
   const metres = (a, b) => Math.hypot(
     (a.lon - b.lon) * M * Math.cos(51 * Math.PI / 180), (a.lat - b.lat) * M, (a.alt ?? 0) - (b.alt ?? 0),

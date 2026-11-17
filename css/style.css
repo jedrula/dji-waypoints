@@ -197,12 +197,12 @@ fieldset.passes legend { color: var(--dim); font-size: 11px; text-transform: upp
 #stage.split.tight #basetabs { display: none; }
 /* Everything that belongs to the map stays over the map. `--split` is a
    percentage, so half of it is the middle of the map's half. */
-#stage.split #stage.split #mocknote, #stage.split #toast { left: calc(var(--split) / 2); }
+#stage.split #mocknote, #stage.split #toast { left: calc(var(--split) / 2); }
 #stage.split .pointbar { right: calc(100% - var(--split) + 10px); }
 @media (max-width: 720px) {
   /* Stacked, so the map's half is the top one and the horizontal centre is
      unchanged -- it is the vertical position that has to come up. */
-  #stage.split #stage.split #mocknote, #stage.split #toast { left: 50%; }
+  #stage.split #mocknote, #stage.split #toast { left: 50%; }
   #stage.split .pointbar { right: 10px; bottom: calc(100% - var(--split) + 10px); }
 }
 
@@ -353,7 +353,9 @@ fieldset.passes legend { color: var(--dim); font-size: 11px; text-transform: upp
             background: rgba(60,32,88,0.92); border: 1px solid #7a53a8; color: #e9d8ff;
             border-radius: 8px; padding: 5px 10px; font-size: 11px; }
 
-#toast { position: absolute; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 560;
+/* Above the sheet (910): a toast is the answer to what you just did, and with
+   Advanced open it sat half under it -- "...ck the mesh you fetched here". */
+#toast { position: absolute; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 920;
          background: rgba(16,20,24,0.95); border: 1px solid var(--line); border-radius: 9px;
          padding: 8px 14px; font-size: 12.5px; max-width: 84%; text-align: center; }
 #toast[hidden] { display: none; }

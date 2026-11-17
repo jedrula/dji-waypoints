@@ -2561,19 +2561,6 @@ export function createScene3D(canvas) {
     if (plus) plus.material.color.setHex(0xffdada);
   }
 
-  function padIdle(pad) {
-    if (!pad?.userData.rest) return;
-    const [a, b, c] = pad.userData.rest;
-    const [edge, plus] = pad.userData.mates;
-    if (pad.userData.bar) pad.userData.bar.visible = false;
-    pad.material.color.setHex(0x7ec8ff);
-    pad.material.opacity = a;
-    edge.material.color.setHex(0x9fd8ff);
-    edge.material.opacity = b;
-    plus.material.color.setHex(0xdff0ff);
-    plus.material.opacity = c;
-  }
-
   function litPad(pad, on) {
     if (!pad?.userData.rest) return;
     const [a, b, c] = pad.userData.rest;
@@ -3224,7 +3211,7 @@ export function createScene3D(canvas) {
   const dotSprite = tapSkin.map;
 
   // A filled circle, for the sprite above. Drawn rather than fetched: an
-  // eight-by-eight PNG is not worth a request, and this view already builds
+  // 32-pixel PNG is not worth a request, and this view already builds
   // its sky the same way.
   function dotTexture() {
     const c = document.createElement('canvas');
@@ -4393,8 +4380,6 @@ export function createScene3D(canvas) {
       buildMission();
       render();
     },
-    collision: () => collisionMode,
-
     onLevel(fn) { onLevel = fn ?? (() => {}); },
     onRadius(fn) { onRadius = fn ?? (() => {}); },
     onLevelDone(fn) { onLevelDone = fn ?? (() => {}); },
@@ -4409,7 +4394,8 @@ export function createScene3D(canvas) {
     // -> a js/terrain.js grid, or null. See loadFromGround.
     setGroundSource(fn) { groundSource = fn ?? null; },
 
-    // Under test only: where the camera is and what it is looking at.
+    // Where the camera is and what it is looking at -- for driving the view
+    // from the console (window.__lidar) when checking it in a browser.
     debugCamera() {
       if (!camera || !controls) return null;
       return { pos: camera.position.toArray().map((v) => +v.toFixed(1)), target: controls.target.toArray().map((v) => +v.toFixed(1)),

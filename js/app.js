@@ -68,8 +68,7 @@ const opened = new URLSearchParams(location.search);
 const MOCK_KEYS = ['mockgps', 'acc', 'age'];
 
 const state = {
-  mode: 'capture',            // what a tap on the map means
-  selected: null,             // { kind, id } -- the point the bar is editing
+  selected: null,             // { id } -- the point the bar is editing
   mission: null,
   coverage: null,
   hazard: null,
@@ -1011,7 +1010,7 @@ function renderPoints() {
   const wanted = new Set();
   // A painted area's outline is the edge of a brush stroke, not points you
   // placed: no handles. The shape below says what it covers.
-  if (!state.paint) for (const p of site.capture()) wanted.add(syncPoint('capture', p.id, p, p.height, false));
+  if (!state.paint) for (const p of site.capture()) wanted.add(syncPoint(p.id, p, p.height));
 
   for (const [key, m] of pointMarkers) {
     if (wanted.has(key)) continue;
@@ -1040,21 +1039,23 @@ function renderPoints() {
   }
 }
 
-function syncPoint(kind, id, at, height, bad) {
-  const key = `${kind}:${id}`;
-  const on = state.selected?.kind === kind && state.selected?.id === id;
+function syncPoint(id, at, height) {
+  // By id alone: the selection lost its `kind` with the capture/obstacle
+  // split (daa56de), and comparing it left every point unpicked -- no
+  // outline, no height on the one in hand.
+  const on = state.selected?.id === id;
   // Handles, not labels: small until picked, and the height only on the one
   // in hand (the bar below shows it too). Ten numbered discs round a building
   // outweighed the flight they made.
   const size = on ? 22 : 12;
-  const html = `<div class="pt ${kind}${on ? ' on' : ''}${bad ? ' strike' : ''}" `
+  const html = `<div class="pt${on ? ' on' : ''}" `
     + `style="width:${size}px;height:${size}px">${on ? Math.round(height) : ''}</div>`;
 
-  const existing = pointMarkers.get(key);
+  const existing = pointMarkers.get(id);
   if (existing) {
     // Never touch the one in hand: replacing its icon mid-gesture is exactly
     // what breaks the drag.
-    if (draggingKey !== key) {
+    if (draggingKey !== id) {
       const ll = existing.getLatLng();
       if (Math.abs(ll.lat - at.lat) > 1e-9 || Math.abs(ll.lng - at.lon) > 1e-9) {
         existing.setLatLng([at.lat, at.lon]);
@@ -1064,7 +1065,7 @@ function syncPoint(kind, id, at, height, bad) {
         existing.setIcon(L.divIcon({ className: '', html, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }));
       }
     }
-    return key;
+    return id;
   }
 
   const m = L.marker([at.lat, at.lon], {
@@ -1088,7 +1089,7 @@ function syncPoint(kind, id, at, height, bad) {
   m.addTo(layers.points);
   m._ptHtml = html;
   m.on('dragstart', () => {
-    draggingKey = key;
+    draggingKey = id;
     state.selected = { id };
     renderPointBar();
   });
@@ -1097,8 +1098,8 @@ function syncPoint(kind, id, at, height, bad) {
     const ll = m.getLatLng();
     site.moveCapture(id, ll.lat, ll.lng);
   });
-  pointMarkers.set(key, m);
-  return key;
+  pointMarkers.set(id, m);
+  return id;
 }
 
 function selectedPoint() {
@@ -2173,9 +2174,6 @@ $('linkBtn').addEventListener('click', () => {
 });
 $('linkBtn').classList.toggle('on', linked);
 
-// Overhead lines: on, and fetch any this view has not asked about yet. The
-// register is the only source for them, so the switch does the asking too --
-// there is nothing else to turn on.
 // The three buttons in Advanced. Their handlers were deleted as collateral in
 // daa56de, which took out the service chooser and took these with it -- and
 // left the buttons in index.html, so all three sat there looking live and did
@@ -2300,6 +2298,9 @@ $('liftBtn').addEventListener('click', () => {
   history.commit();
 });
 
+// Overhead lines: on, and fetch any this view has not asked about yet. The
+// register is the only source for them, so the switch does the asking too --
+// there is nothing else to turn on.
 $('wiresBtn').addEventListener('click', async () => {
   wiresOn = !wiresOn;
   drawWires();
@@ -2562,9 +2563,6 @@ $('clearance').addEventListener('input', () => { lidar?.setClearance(clearance()
 $('clearance').addEventListener('change', () => {
   try { localStorage.setItem(CLEARANCE_KEY, $('clearance').value); } catch { /* private window */ }
 });
-// A button, not a checkbox: it belongs over the 3D view it paints, not in a
-// sheet you have to go and open.
-
 
 /* ---------- startup ---------- */
 applyUiValues({

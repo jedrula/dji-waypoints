@@ -69,7 +69,7 @@ export function surfaceSamples({ yAt, x0, x1, y0, y1, step = 3, painted = () => 
 
 // Every photo the plan takes, in the order it takes them: a waypoint's fan is
 // several frames from one place.
-export function framesOf(mission) {
+function framesOf(mission) {
   const out = [];
   mission.exported.forEach((w, wi) => {
     if (w.photo === false) return;

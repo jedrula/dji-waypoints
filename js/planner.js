@@ -129,7 +129,7 @@ export const DEFAULTS = {
 // one stop you catch the roofline, the wall and the ground instead of a slice.
 // Clamped to the gimbal's real travel, and widened on whichever side has room
 // so a nadir stop still yields distinct angles.
-export function fanPitches(pitch, n, spread, cam) {
+function fanPitches(pitch, n, spread, cam) {
   if (n <= 1) return [pitch];
   const lo = cam.minGimbalPitch;
   const hi = cam.maxGimbalPitch;
@@ -318,7 +318,7 @@ function clusterTaps(taps) {
 // them. "What must I not hit" excludes nothing -- and when those were the same
 // list, the domes stopped knowing that the imported buildings were there and
 // flew through them at three metres.
-export function hazardsOf(local, hull, avoid = [], f) {
+function hazardsOf(local, hull, avoid = [], f) {
   return subjectsOf(local, hull, avoid, f, { all: true });
 }
 
@@ -393,7 +393,7 @@ export function subjectsOf(local, hull, avoid = [], f, { all = false } = {}) {
 // them, so they are subjects here as well: one tap does both jobs.
 // How wide a tapped thing is assumed to be when nothing says otherwise. A tap
 // says where and how tall, not how wide; a genuinely wide thing is several taps.
-export const SUBJECT_SPAN = 6;
+const SUBJECT_SPAN = 6;
 
 const FILL = 1.35;              // leave a margin around the thing in frame
 const ESTABLISH_MARGIN = 1.1;   // the establishing ring only has to CONTAIN the site

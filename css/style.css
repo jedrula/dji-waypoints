@@ -163,11 +163,10 @@ fieldset.passes legend { color: var(--dim); font-size: 11px; text-transform: upp
 #map.placing { cursor: crosshair; }
 
 /* A tapped point. The ring is the thing itself; the number is how tall you said
-   it was, which is the only number either kind of point carries. */
+   it was. White: palette.js TAP_COLOR, what is photographed. */
 .pt { display: flex; align-items: center; justify-content: center;
-      border-radius: 50%; border: 2px solid #04101d; color: #04101d;
+      border-radius: 50%; border: 2px solid #04101d; color: #04101d; background: #f4f6f8;
       font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.pt.capture { background: #f4f6f8; }   /* palette.js TAP_COLOR: what is photographed */
 .pt.on { outline: 2px solid var(--capture); outline-offset: 1px; }
 /* The route's stops: the pass colour on a white rim, so a 7 px dot reads on a
    dark roof and a pale one alike. A count where stops stack straight up. */
@@ -177,7 +176,6 @@ fieldset.passes legend { color: var(--dim); font-size: 11px; text-transform: upp
            border-radius: 7px; padding: 2px 4px; white-space: nowrap; transform: translate(6px, -14px); }
 .wpstart { font: 700 10px/16px system-ui, sans-serif; color: #04101d; background: #fff; text-align: center;
            border-radius: 8px; box-shadow: 0 0 0 1.5px rgba(0,0,0,0.6); }
-.pt.strike { background: #ff5d5d; color: #fff; }
 .gpsdot { background: var(--capture); border: 2px solid #fff; border-radius: 50%;
           box-shadow: 0 0 0 1px rgba(0,0,0,0.5); }
 

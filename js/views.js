@@ -179,20 +179,16 @@ export function paintedCoverage(samples, heat, { hot = 0.5 } = {}) {
   return n ? ok / n : null;
 }
 
-// Consecutive photos that share less than `minOverlap` of what they see.
-// Overlap is shared samples over the smaller of the two sets. A frame that
-// sees almost nothing of the sampled ground -- an outward horizon frame -- is
-// not judged: the samples cannot speak for what it shares with its
-// neighbour, and calling that a broken link would bridge the sky.
-export function weakLinks(sees, { minOverlap = 0.3, minSeen = 15 } = {}) {
-  const weak = [];
-  for (let i = 0; i + 1 < sees.length; i++) {
-    const a = sees[i];
-    const b = sees[i + 1];
-    if (a.length < minSeen || b.length < minSeen) continue;
-    if (shared(a, b) < minOverlap) weak.push(i);
-  }
-  return weak;
+// Two consecutive photos too far apart to tie together: they share less
+// than `minOverlap` of what they see -- shared samples over the smaller of
+// the two sets. A frame that sees almost nothing of the sampled ground -- an
+// outward horizon frame -- is not judged: the samples cannot speak for what it
+// shares with its neighbour, and calling that a broken link would bridge the
+// sky. The one rule bridgeMission bridges by.
+const MIN_OVERLAP = 0.3;
+const MIN_SEEN = 15;
+export function weakLink(a, b, { minOverlap = MIN_OVERLAP, minSeen = MIN_SEEN } = {}) {
+  return a.length >= minSeen && b.length >= minSeen && shared(a, b) < minOverlap;
 }
 
 function shared(a, b) {
@@ -216,7 +212,7 @@ function shared(a, b) {
 // Bisection: try the midpoint, and recurse into either half that still does
 // not overlap, to a depth of `maxDepth` (at most 2^maxDepth - 1 shots a gap).
 export function bridgeMission(mission, samples, yAt, opts = {}) {
-  const { minOverlap = 0.3, minSeen = 15, maxDepth = 3, maxWaypoints = 200 } = opts;
+  const { minOverlap = MIN_OVERLAP, maxDepth = 3, maxWaypoints = 200 } = opts;
   const ceiling = samples.reduce((m, s) => Math.max(m, s.z), -Infinity) + 1;
   const see = (fr) => frameSees(fr, samples, yAt, { ...opts, ceiling });
   const wps = mission.exported;
@@ -237,7 +233,7 @@ export function bridgeMission(mission, samples, yAt, opts = {}) {
     const fb = { ...pb, yaw: yawOf(B), pitch: firstShot(B) };
     const sa = see(fa);
     const sb = see(fb);
-    if (sa.length < minSeen || sb.length < minSeen || shared(sa, sb) >= minOverlap) continue;
+    if (!weakLink(sa, sb, opts)) continue;
     const mids = [];
     const split = (t0, s0, t1, s1, depth) => {
       if (shared(s0, s1) >= minOverlap || depth >= maxDepth) return;

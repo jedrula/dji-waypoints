@@ -1901,11 +1901,12 @@ console.log('\nwhat the photos see of the survey');
   const at = (x, y, yaw) => ({ ...f.toLatLon(x, y), alt: 15, yaw, shots: [-30], heading: { mode: 'smoothTransition', angle: yaw }, speed: 4 });
   const mission = { frame: f, exported: [at(-10, 0, 0), at(10, 0, 180)], stats: { waypoints: 2, photos: 2, seconds: 10 } };
   const before = V.measureViews(mission, plain, flat);
-  ok('opposite views do not overlap', V.weakLinks(before.sees).length === 1);
+  const weakCount = (sees) => sees.slice(1).filter((s, i) => V.weakLink(sees[i], s)).length;
+  ok('opposite views do not overlap', weakCount(before.sees) === 1);
   const fixed = V.bridgeMission(mission, plain, flat);
   const after = V.measureViews(fixed.mission, plain, flat);
   ok('bridging adds shots until every consecutive pair overlaps',
-     fixed.added > 0 && V.weakLinks(after.sees).length === 0, `${fixed.added} added`);
+     fixed.added > 0 && weakCount(after.sees) === 0, `${fixed.added} added`);
   const onLeg = fixed.mission.exported.every((w) => {
     const p = f.toLocal(w.lat, w.lon);
     return Math.abs(p.y) < 1e-6 && p.x >= -10 - 1e-6 && p.x <= 10 + 1e-6 && w.alt === 15;

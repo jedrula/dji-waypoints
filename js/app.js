@@ -1430,8 +1430,23 @@ function renderFix() {
   // so from the map a plan flying into a tree used to say nothing at all.
   const hits = state.mesh?.hits ?? 0;
   const ground = state.terrain?.hits ?? 0;
-  $('hazardWarn').hidden = !hits && !ground;
-  if (hits) {
+  // Nothing measured the ground under this flight: no survey, no terrain
+  // model. Said, because the plan otherwise looks exactly like a checked one --
+  // four taps round the Brandenburg Gate (26 m) planned a 5 m orbit at the
+  // default 3 m height with no word of warning (2026-11-17). Null is "not
+  // checked", never "clear".
+  const unchecked = Boolean(state.mission) && !state.mesh && !state.terrain;
+  $('hazardWarn').hidden = !hits && !ground && !unchecked;
+  if (unchecked) {
+    const at = site.capture()[0];
+    const covered = at && (inPoland(at.lat, at.lon) || terrain.covers(at.lat, at.lon));
+    const hs = [...new Set(site.capture().map((q) => q.height))];
+    $('hazardWarn').textContent = covered
+      ? 'Not checked yet: waiting for the survey of this place.'
+      : 'Not checked: no survey covers this place, so nothing here knows how tall anything is. '
+        + `The plan flies round ${hs.length === 1 ? `${hs[0]} m` : 'the heights you set'} — `
+        + 'set each point to the real height before you fly.';
+  } else if (hits) {
     $('hazardWarn').textContent = `${hits} leg${hits === 1 ? '' : 's'} pass within ${clearance()} m of `
       + 'trees or buildings in the survey. In 3D, the red lift button raises the rings clear; '
       + 'grid and cross-pass legs need more altitude.';

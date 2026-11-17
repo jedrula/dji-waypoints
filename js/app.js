@@ -1201,6 +1201,14 @@ function autoFit() {
   }
   const m = picked?.mission;
   if (!m) return;
+  // Replan only if the fit changed something. computePlan schedules a settle
+  // and the settle runs this again, so an unconditional computePlan here was a
+  // loop: a replan every ~400 ms for as long as nobody touched a slider, each
+  // one redrawing the 3D view -- 21 in 20 s measured at Cybulskiego on
+  // 2026-11-17, and the view "jumped" whenever the mouse happened to be on a
+  // control.
+  const ctl = ['altitude', 'orbitRings', 'surround', 'context', 'photoMode'];
+  const before = ctl.map((id) => ($(id).type === 'checkbox' ? $(id).checked : $(id).value)).join('|');
   $('altitude').value = m.params.altitude;
   $('orbitRings').value = String(m.params.orbitRings);
   // One direction only. proposePlan drops passes that do not fit the battery,
@@ -1212,7 +1220,8 @@ function autoFit() {
   if (!m.params.surround) $('surround').checked = false;
   if (!m.params.context) $('context').checked = false;
   $('photoMode').value = m.params.photoMode;
-  computePlan();
+  const after = ctl.map((id) => ($(id).type === 'checkbox' ? $(id).checked : $(id).value)).join('|');
+  if (after !== before) computePlan();
 }
 $('refit').addEventListener('click', () => { tuned = false; autoFit(); toast('Re-fitted to the site.'); });
 

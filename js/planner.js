@@ -275,28 +275,15 @@ function clusterTaps(taps) {
   // its own and splits too. Longest first, so each cut is judged against the
   // tree the longer cuts have already left.
   const cut = new Set();
-  const sideOf = (e) => {
-    // Taps reachable from e.a without e or anything already cut.
-    const seen = new Set([e.a]);
-    const stack = [e.a];
+  // How many taps are reachable from `from` over the uncut links, also
+  // skipping `skip` -- with it, one side of that link; without, its whole piece.
+  const reach = (from, skip) => {
+    const seen = new Set([from]);
+    const stack = [from];
     while (stack.length) {
       const i = stack.pop();
       for (const o of edges) {
-        if (o === e || cut.has(o)) continue;
-        const j = o.a === i ? o.b : o.b === i ? o.a : null;
-        if (j !== null && !seen.has(j)) { seen.add(j); stack.push(j); }
-      }
-    }
-    return seen.size;
-  };
-  const sizeOfComponent = (e) => {
-    // The component e currently sits in, counted the same way.
-    const seen = new Set([e.a]);
-    const stack = [e.a];
-    while (stack.length) {
-      const i = stack.pop();
-      for (const o of edges) {
-        if (cut.has(o)) continue;
+        if (o === skip || cut.has(o)) continue;
         const j = o.a === i ? o.b : o.b === i ? o.a : null;
         if (j !== null && !seen.has(j)) { seen.add(j); stack.push(j); }
       }
@@ -305,8 +292,8 @@ function clusterTaps(taps) {
   };
   for (const e of [...edges].sort((m, n) => n.d - m.d)) {
     if (e.d <= median * GAP_FACTOR) break;
-    const a = sideOf(e);
-    const b = sizeOfComponent(e) - a;
+    const a = reach(e.a, e);
+    const b = reach(e.a, null) - a;
     if (a !== 2 && b !== 2) cut.add(e);
   }
   const keep = edges.filter((e) => !cut.has(e));

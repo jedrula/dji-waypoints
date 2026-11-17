@@ -91,8 +91,16 @@ export function addSearch(map, { onFound, onPaste }) {
     }
     onFound(g.name.split(',').slice(0, 3).join(',').trim());
   }).addTo(map);
+  // The list goes when you press anywhere else. It stayed open after a search
+  // you walked away from -- over the map and the height chips, until Escape,
+  // which nobody presses. Not on blur: pressing a result blurs the input
+  // first, and the list would be gone before the click landed.
+  const box = search.getContainer();
+  document.addEventListener('pointerdown', (e) => {
+    if (!box.contains(e.target)) search._clearResults?.();
+  }, true);
   // A plan from somewhere else arrives here too, as its link -- see app.js.
-  search.getContainer().querySelector('input').addEventListener('paste', (e) => {
+  box.querySelector('input').addEventListener('paste', (e) => {
     if (!onPaste(e.clipboardData?.getData('text') ?? '')) return;
     e.preventDefault();
     e.target.value = '';

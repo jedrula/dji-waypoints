@@ -185,75 +185,83 @@ let looksOn = true;
 let wirePaths = [];
 let clearedAt = -1;   // the heights grid ensureClear last ran for, from onMesh
 
-async function lidarView() {
-  if (!lidar) {
-    const { createScene3D } = await import('./scene3d.js');
-    lidar = createScene3D($('lidar'));
-    window.__lidar = lidar;   // for driving it under test
-    // What the photogrammetric mesh says about the flight. Geometry from the
-    // view, judgement here: it reports what is under the flight and what the
-    // flight runs into, and the readout decides whether that is too close.
-    lidar.onMesh((m) => {
-      state.mesh = m;
-      // The survey arriving under a plan that was already settled -- a
-      // reload, a shared link -- found it colliding and only said so: the
-      // adjuster had run while there was nothing to check against, and
-      // nothing ran it again. Once per heights grid, so an unfixable plan is
-      // reported rather than retried forever.
-      const hv = lidar.heightsVersion();
-      if (m?.hits && hv !== clearedAt) {
-        clearedAt = hv;
-        setTimeout(ensureClear, 0);
-      }
-      renderFix();
-      // Paint restored from a reload is planned before the survey is there to
-      // give it a bare earth; when it arrives, plan the wall or slope again.
-      if (state.paint?.length) polandGround.update(lidar).then((got) => { if (got) computePlan(); });
-    });
-    lidar.setCollision(collideOn);
-    lidar.setClearance(clearance());
-    lidar.onLevel(moveLevel);
-    lidar.onRadius(moveRadius);
-    lidar.onLevelDone(() => history.commit());
-    lidar.setLooks(looksOn);
-    // Same reason as the ground below: this view is built the first time it is
-    // opened, which is long after a capture switched on from a link, and
-    // nothing would push the list at it again.
-    lidar.setCapture(captureList());
-    // Set here as well as in setView, because this is created lazily and the
-    // first tile can load before the view is switched to.
-    lidar.setGround(basemaps.groundSpec(true));
-    lidar.onPaint(paintToSite);
-    // Outside Poland the survey view draws, and is painted on, the terrain
-    // model instead of LiDAR. A loader of its own: what you
-    // look at must never become the grid a plan is measured on. 250 m round
-    // the flight (or the point), the view's own margin.
-    lidar.setGroundSource(async ({ path }) => {
-      const lats = path.map((w) => w.lat);
-      const lons = path.map((w) => w.lon);
-      const lat = (Math.min(...lats) + Math.max(...lats)) / 2;
-      const dLat = 250 / mPerDegLat(lat);
-      const dLon = 250 / mPerDegLon(lat);
-      const m = { exported: [{ lat: path[0].lat, lon: path[0].lon, alt: 0 },
-        { lat: Math.min(...lats) - dLat, lon: Math.min(...lons) - dLon, alt: 0 },
-        { lat: Math.max(...lats) + dLat, lon: Math.max(...lons) + dLon, alt: 0 }] };
-      await paintGround.ensure(m);
-      return paintGround.grid();
-    });
-    if (state.paint) lidar.restorePaint({ cells: state.paint, selection: savedPaint()?.selection ?? null });
-    lidar.onCloud((has, on) => {
-      cloudReady = has;
-      if (has) $('cloudBtn').classList.toggle('on', !!on);
-      applyViewCanvases();
-      // Points arriving over a plan already scored on the surface: score the
-      // points, so the heat is on what is now drawn.
-      if (has && state.mission) { surveyCheck(); renderReadout(); }
-    });
-    lidar.onLoading(showLoading);
-    lidar.onViewMove(threeDMoved);
-    lidar.setPaint(paintOn);
-    lidar.onStatus((text) => toast(text, { sticky: /minutes|Asking|Downloading/.test(text) }));
-  }
+// Built once, however many ask at the same time. It tested `lidar` and then
+// awaited the import before setting it, so two callers at startup both got
+// past the test and built a view each on the one canvas: two cameras, two
+// sets of 3D buttons stacked, and the ones on top drove the view that was not
+// drawing -- "Turn left" did nothing (2026-11-17).
+let lidarBuilt = null;
+function lidarView() {
+  lidarBuilt ??= buildLidarView();
+  return lidarBuilt;
+}
+async function buildLidarView() {
+  const { createScene3D } = await import('./scene3d.js');
+  lidar = createScene3D($('lidar'));
+  window.__lidar = lidar;   // for driving it under test
+  // What the photogrammetric mesh says about the flight. Geometry from the
+  // view, judgement here: it reports what is under the flight and what the
+  // flight runs into, and the readout decides whether that is too close.
+  lidar.onMesh((m) => {
+    state.mesh = m;
+    // The survey arriving under a plan that was already settled -- a
+    // reload, a shared link -- found it colliding and only said so: the
+    // adjuster had run while there was nothing to check against, and
+    // nothing ran it again. Once per heights grid, so an unfixable plan is
+    // reported rather than retried forever.
+    const hv = lidar.heightsVersion();
+    if (m?.hits && hv !== clearedAt) {
+      clearedAt = hv;
+      setTimeout(ensureClear, 0);
+    }
+    renderFix();
+    // Paint restored from a reload is planned before the survey is there to
+    // give it a bare earth; when it arrives, plan the wall or slope again.
+    if (state.paint?.length) polandGround.update(lidar).then((got) => { if (got) computePlan(); });
+  });
+  lidar.setCollision(collideOn);
+  lidar.setClearance(clearance());
+  lidar.onLevel(moveLevel);
+  lidar.onRadius(moveRadius);
+  lidar.onLevelDone(() => history.commit());
+  lidar.setLooks(looksOn);
+  // Same reason as the ground below: this view is built the first time it is
+  // opened, which is long after a capture switched on from a link, and
+  // nothing would push the list at it again.
+  lidar.setCapture(captureList());
+  // Set here as well as in setView, because this is created lazily and the
+  // first tile can load before the view is switched to.
+  lidar.setGround(basemaps.groundSpec(true));
+  lidar.onPaint(paintToSite);
+  // Outside Poland the survey view draws, and is painted on, the terrain
+  // model instead of LiDAR. A loader of its own: what you
+  // look at must never become the grid a plan is measured on. 250 m round
+  // the flight (or the point), the view's own margin.
+  lidar.setGroundSource(async ({ path }) => {
+    const lats = path.map((w) => w.lat);
+    const lons = path.map((w) => w.lon);
+    const lat = (Math.min(...lats) + Math.max(...lats)) / 2;
+    const dLat = 250 / mPerDegLat(lat);
+    const dLon = 250 / mPerDegLon(lat);
+    const m = { exported: [{ lat: path[0].lat, lon: path[0].lon, alt: 0 },
+      { lat: Math.min(...lats) - dLat, lon: Math.min(...lons) - dLon, alt: 0 },
+      { lat: Math.max(...lats) + dLat, lon: Math.max(...lons) + dLon, alt: 0 }] };
+    await paintGround.ensure(m);
+    return paintGround.grid();
+  });
+  if (state.paint) lidar.restorePaint({ cells: state.paint, selection: savedPaint()?.selection ?? null });
+  lidar.onCloud((has, on) => {
+    cloudReady = has;
+    if (has) $('cloudBtn').classList.toggle('on', !!on);
+    applyViewCanvases();
+    // Points arriving over a plan already scored on the surface: score the
+    // points, so the heat is on what is now drawn.
+    if (has && state.mission) { surveyCheck(); renderReadout(); }
+  });
+  lidar.onLoading(showLoading);
+  lidar.onViewMove(threeDMoved);
+  lidar.setPaint(paintOn);
+  lidar.onStatus((text) => toast(text, { sticky: /minutes|Asking|Downloading/.test(text) }));
   return lidar;
 }
 

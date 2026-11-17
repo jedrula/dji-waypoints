@@ -261,6 +261,7 @@ async function buildLidarView() {
   lidar.onLoading(showLoading);
   lidar.onViewMove(threeDMoved);
   lidar.setPaint(paintOn);
+  try { if (localStorage.getItem(RELIEF_KEY) === '1') setRelief(true); } catch { /* private window */ }
   lidar.onStatus((text) => toast(text, { sticky: /minutes|Asking|Downloading/.test(text) }));
   return lidar;
 }
@@ -292,6 +293,7 @@ function applyViewCanvases() {
   $('paintBtn').hidden = !(show3d && measured);
   $('heatBtn').hidden = !(show3d && measured);
   $('cloudBtn').hidden = !(show3d && cloudReady);
+  $('reliefBtn').hidden = !show3d;
   placePaintView();
   placeLoading();
   if ($('paintBtn').hidden) setPaint(false);
@@ -3056,6 +3058,14 @@ $('heatBtn').addEventListener('click', () => {
   $('heatBtn').classList.toggle('on', on);
   lidar?.setHeatVisible(on);
 });
+// Relief or photo, remembered: it is how you like to look, not part of a plan.
+const RELIEF_KEY = 'dji.relief';
+function setRelief(on) {
+  $('reliefBtn').classList.toggle('on', on);
+  lidar?.setRelief(on);
+  try { localStorage.setItem(RELIEF_KEY, on ? '1' : '0'); } catch { /* private window */ }
+}
+$('reliefBtn').addEventListener('click', () => setRelief(!$('reliefBtn').classList.contains('on')));
 
 /* ---------- the survey's loading state ---------- */
 // Drawn from what js/scene3d.js says it is waiting for. An open-ended wait --

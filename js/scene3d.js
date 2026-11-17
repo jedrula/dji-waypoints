@@ -412,6 +412,32 @@ export function createScene3D(canvas) {
       return 0.42 + 0.58 * max(dot(normalize(n), SUN), 0.0);
     }`;
 
+  // Relief: the ground drawn from its own heights instead of a photograph --
+  // SharpMap's approach (sharpmap.com: "slope and terrain shading combined in
+  // one layer"), and why their map stays sharp at any zoom: there is no
+  // picture to run out of, and the 0.5 m heights shade at any scale. Hillshade
+  // lit from the north-west, as maps are, tinted by slope in the avalanche
+  // classes -- 30, 35, 40 and 45 degrees and up -- which in a city makes
+  // every wall the colour of the steepest class. In WORLD space (x east, y up,
+  // z south), so the relief does not turn as the camera orbits.
+  const reliefU = { uRelief: { value: 0 } };
+  const RELIEF_GLSL = `
+    uniform float uRelief;
+    // From the north-west, as maps are lit (x east, y up, z south).
+    const vec3 RELIEF_SUN = normalize(vec3(-0.5, 0.7, -0.5));
+    vec3 relief(vec3 n) {
+      n = normalize(n);
+      if (n.y < 0.0) n = -n;
+      float slope = degrees(acos(clamp(n.y, 0.0, 1.0)));
+      float shade = max(dot(n, RELIEF_SUN), 0.0);
+      vec3 tint = vec3(0.94, 0.93, 0.90);
+      if (slope >= 45.0) tint = vec3(0.62, 0.42, 0.78);
+      else if (slope >= 40.0) tint = vec3(0.92, 0.36, 0.33);
+      else if (slope >= 35.0) tint = vec3(0.96, 0.62, 0.30);
+      else if (slope >= 30.0) tint = vec3(0.97, 0.86, 0.42);
+      return tint * (0.30 + 0.70 * shade);
+    }`;
+
   // Re-drape at the scale you are actually looking at.
   //
   // This is what makes zooming in worth doing. The picture is a fixed number
@@ -529,6 +555,7 @@ export function createScene3D(canvas) {
         // The whole crop at the first drape's resolution, under the patch.
         uWide: { value: loaded.wide ?? null },
         uHasWide: { value: loaded.wide ? 1 : 0 },
+        ...reliefU,
         // Which part of the tile the picture covers, in the tile's own 0..1
         // UV space: origin then size. The whole tile is (0,0,1,1); a patch
         // draped at a higher zoom is a smaller rect inside it.
@@ -543,13 +570,21 @@ export function createScene3D(canvas) {
         varying vec3 vColor, vNormal2;
         varying float vWall, vKind;
         varying vec2 vLocal;
+        varying vec3 vNormalW;
+        varying float vVeg, vWater;
         void main() {
           vUv = uv;
           vLocal = vec2(position.x, -position.z);
           vColor = color;
           vWall = aWall;
           vKind = aKind;
+          // As weights, not by interpolating the class: across a triangle from
+          // ground (1) to a tree (3) the class passes through 2, building, and
+          // the canopy's edges came out in the slope colours.
+          vVeg = abs(aKind - 3.0) < 0.5 ? 1.0 : 0.0;
+          vWater = abs(aKind - 4.0) < 0.5 ? 1.0 : 0.0;
           vNormal2 = normalMatrix * normal;
+          vNormalW = mat3(modelMatrix) * normal;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
       fragmentShader: `
@@ -566,8 +601,11 @@ export function createScene3D(canvas) {
         varying vec3 vColor, vNormal2;
         varying float vWall, vKind;
         varying vec2 vLocal;
+        varying vec3 vNormalW;
+        varying float vVeg, vWater;
 
         ${LAMBERT_GLSL}
+        ${RELIEF_GLSL}
 
         void main() {
           // No photo here means most of the country outside the towns, and
@@ -599,6 +637,22 @@ export function createScene3D(canvas) {
           // only gives the relief an edge: never below 0.42 of the photo,
           // never above it.
           vec3 lit = base * lambert(vNormal2) * (uBacking > 0.5 ? 0.45 : 1.0);
+          // Ground nothing measured stays marked as such in relief too.
+          // Trees are not slopes: this surface is the top of everything, and
+          // every crown is a steep cone that the slope classes painted deep
+          // purple until the forest was all you saw (Kadzielnia). So the
+          // classification decides (server/src/scene.js KIND): vegetation is
+          // shaded soft green with no slope classes, water blue, unmeasured
+          // marked as such; ground and buildings keep them.
+          if (uRelief > 0.5) {
+            vec3 n = normalize(vNormalW);
+            float shade = 0.30 + 0.70 * max(dot(n.y < 0.0 ? -n : n, RELIEF_SUN), 0.0);
+            if (vVeg > 0.01) lit = vec3(0.62, 0.72, 0.56) * shade;
+            else if (vWater > 0.01) lit = vec3(0.55, 0.70, 0.84) * shade;
+            else lit = relief(vNormalW);
+            if (vKind < 0.5) lit = mix(lit, vec3(0.26, 0.45, 0.63), 0.35);
+            lit *= uBacking > 0.5 ? 0.45 : 1.0;
+          }
           // The heat layer (setHeat): a texture over the local metres the
           // samples covered, alpha zero where no photo sees the ground -- so
           // the uncaptured is the plain survey, not a cold colour.
@@ -1312,7 +1366,7 @@ export function createScene3D(canvas) {
     }
 
     const tile = new THREE.Mesh(geom, new THREE.ShaderMaterial({
-      uniforms: { uMap: { value: map }, uHas: { value: map ? 1 : 0 }, ...treeCut },
+      uniforms: { uMap: { value: map }, uHas: { value: map ? 1 : 0 }, ...treeCut, ...reliefU },
       side: THREE.DoubleSide,
       // The normal comes from the DERIVATIVES of the view-space position, not
       // from computeVertexNormals: a photogrammetric mesh is full of zero-area
@@ -1322,9 +1376,11 @@ export function createScene3D(canvas) {
         varying vec2 vUv;
         varying vec3 vPos;
         varying vec3 vLocal;
+        varying vec3 vWorld;
         void main() {
           vUv = uv;
           vLocal = position;
+          vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           vPos = mv.xyz;
           gl_Position = projectionMatrix * mv;
@@ -1338,7 +1394,9 @@ export function createScene3D(canvas) {
         varying vec2 vUv;
         varying vec3 vPos;
         varying vec3 vLocal;
+        varying vec3 vWorld;
         ${LAMBERT_GLSL}
+        ${RELIEF_GLSL}
         void main() {
           // A metre above the ground where the survey has a tree: the mesh's
           // melted crown, which the survey's points are drawn in place of.
@@ -1351,6 +1409,10 @@ export function createScene3D(canvas) {
           }
           vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
           vec3 base = uHas == 1 ? texture2D(uMap, vUv).rgb : vec3(0.72, 0.70, 0.66);
+          if (uRelief > 0.5) {
+            gl_FragColor = vec4(relief(cross(dFdx(vWorld), dFdy(vWorld))), 1.0);
+            return;
+          }
           gl_FragColor = vec4(base * lambert(gl_FrontFacing ? n : -n), 1.0);
         }`,
     }));
@@ -4298,6 +4360,11 @@ export function createScene3D(canvas) {
       if (!scene) return;
       buildHeat(list, size);
       render();
+    },
+    // The ground from its own heights instead of the photo (RELIEF_GLSL).
+    setRelief(on) {
+      reliefU.uRelief.value = on ? 1 : 0;
+      if (renderer) render();
     },
     setHeatVisible(on) {
       heatOn = !!on;

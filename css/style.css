@@ -282,6 +282,8 @@ fieldset.passes legend { color: var(--dim); font-size: 11px; text-transform: upp
 #heatBtn { top: 262px; left: auto; right: 10px; }
 #heatBtn.on { color: #ff8a4d; border-color: #6a4a3a; }
 #cloudBtn { top: 298px; left: auto; right: 10px; }
+#reliefBtn { top: 334px; left: auto; right: 10px; }
+#reliefBtn.on { color: #c9a3ff; border-color: #4f3d6a; }
 .maptoggle.danger { color: #ff6b6b; border-color: #6a3a3a; }
 /* Wires belong to both views at once -- they are a hazard, not a backdrop --
    so this is the one .maptoggle that stays put when the 3D comes up. */

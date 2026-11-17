@@ -3101,6 +3101,21 @@ console.log('\nPoland: LiDAR surface + NMT bare earth, one grid (js/terrain.js w
   const gm = withBare(rel, bare);
   ok('over a mesh, bare earth on the mesh\'s zero', gm && Math.abs(bareGroundAt(gm, p2.lat, p2.lon)) < 1e-4 && surfAt(gm, p1.lat, p1.lon) === 20);
   ok('no zero to be had, no grid', withBare({ ...rel, home: toWgs84(E - 900, N) }, bare) === null);
+  // The same wall through js/painted.js, as the app plans it.
+  {
+    const { wallOf, gridUnder, stationsFor, planWithPaint } = await import('../js/painted.js');
+    ok('wallOf answers from a cache, the same object twice', wallOf(cells) === wallOf(cells) && wallOf(cells) !== null);
+    const far = { ...g, e0: g.e0 + 5000 };
+    ok('the grid under the paint, not the first one loaded', gridUnder(cells, [null, far, g]) === g && gridUnder(cells, [far]) === null);
+    const st2 = stationsFor(cells, g, { cam: CAMERAS.mini5pro, clearance: 4, sideOverlap: 0.7, frontOverlap: 0.8, speed: 10 });
+    ok('stations for a wall are a Facade pass at 3 m/s', st2?.pass.name === 'Facade' && st2.pass.pts.every((q) => q.speed === 3));
+    const site = { points: cells.slice(0, 4).map((c, i) => ({ id: 'p' + i, lat: c.lat, lon: c.lon, height: 20 })), shape: 'hull' };
+    const { mission, stations } = planWithPaint(site, { ...DEFAULTS }, CAMERAS.mini5pro, st2);
+    ok('planned as the wall plus the outer ring, nothing else', stations === st2
+       && mission.passes.map((q) => q.name).join() === 'Establishing orbit,Facade', mission.passes.map((q) => q.name).join());
+    const plain = planWithPaint(site, { ...DEFAULTS }, CAMERAS.mini5pro, null);
+    ok('no paint: the plain plan', plain.stations === null && plain.mission.passes.some((q) => q.name !== 'Facade'));
+  }
 }
 
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURES'}`);

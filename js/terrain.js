@@ -505,7 +505,7 @@ export function checkTerrain(g, m, clr) {
 // server/src/server.js); without a service, Portugal is simply not covered.
 export function createTerrain({ fetch = globalThis.fetch?.bind(globalThis), service = null, headers = null } = {}) {
   let grid = null;
-  let datum = null;      // floorAt's zero: the ground under the flight that loaded the grid
+  let datum = null;      // floorAt's zero: the ground under the current flight's takeoff
   let pending = null;    // the request in flight, by URL, so a replan does not start another
   let version = 0;
 
@@ -524,9 +524,39 @@ export function createTerrain({ fetch = globalThis.fetch?.bind(globalThis), serv
   };
 
   const pt = (lat, lon) => !!service && ptCovers(lat, lon);
+
+  // One request at a time per URL, and only the NEWEST may land. Each of the
+  // two sources had its own copy of this, and both let an older answer
+  // arriving late overwrite a newer grid -- the flight on screen then read off
+  // the grid as unchecked -- and both cleared a newer request's `pending`.
+  function load(url, home, get) {
+    if (pending?.url === url) return pending.job;
+    const job = (async () => {
+      try {
+        const g = await get();
+        if (!g || pending?.job !== job) return false;
+        const h = gridXY(g, home.lat, home.lon);
+        const d = datumAt(g, h.east, h.north);
+        if (d === null) return false;
+        grid = g;
+        datum = d;
+        version++;
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (pending?.job === job) pending = null;
+      }
+    })();
+    pending = { url, job };
+    return job;
+  }
   return {
     covers: (lat, lon) => pt(lat, lon) || covers(lat, lon),
     ready: () => grid !== null,
+    // Whether the loaded grid has ground at this point. A grid stays loaded
+    // after you move on, so `ready` alone sent a Polish site to Portugal's.
+    has: (lat, lon) => grid !== null && groundAt(grid, lat, lon) !== null,
     // The grid itself, for the survey view to draw and paint on outside
     // Poland (scene3d's loadFromGround). Read-only by convention.
     grid: () => grid,
@@ -543,70 +573,41 @@ export function createTerrain({ fetch = globalThis.fetch?.bind(globalThis), serv
       const lats = path.map((w) => w.lat);
       const lons = path.map((w) => w.lon);
       const b = { south: Math.min(...lats), north: Math.max(...lats), west: Math.min(...lons), east: Math.max(...lons) };
-      if (pt(path[0].lat, path[0].lon)) {
-        if (grid?.source === 'dgt' && inside(b)) return false;
-        const preq = ptRequestFor(b, MARGIN, typeof service === 'function' ? service() : service);
-        if (!preq) return false;
-        if (pending?.url === preq.url) return pending.job;
-        const job = (async () => {
-          try {
-            const r = await fetch(preq.url, { headers: headers?.() ?? {} });
-            if (!r.ok) return false;
-            const g = parseDgt(await r.arrayBuffer());
-            const home = gridXY(g, path[0].lat, path[0].lon);
-            const d = datumAt(g, home.east, home.north);
-            if (d === null) return false;
-            grid = g;
-            datum = d;
-            version++;
-            return true;
-          } catch {
-            return false;
-          } finally {
-            pending = null;
-          }
-        })();
-        pending = { url: preq.url, job };
-        return job;
+      const home = path[0];
+      // floorAt's zero is THIS flight's takeoff, re-read on every call. It was
+      // the takeoff of whichever flight first loaded the grid, so a site moved
+      // 40 m downhill inside it had every floor 40 m too low -- the unsafe way.
+      if (grid) {
+        const h = gridXY(grid, home.lat, home.lon);
+        datum = datumAt(grid, h.east, h.north) ?? datum;
       }
-      if (!covers(path[0].lat, path[0].lon)) return false;
-      if (inside(b)) return false;
+      if (pt(home.lat, home.lon)) {
+        if (grid?.source === 'dgt' && inside(b)) return false;
+        const req = ptRequestFor(b, MARGIN, typeof service === 'function' ? service() : service);
+        if (!req) return false;
+        return load(req.url, home, async () => {
+          const r = await fetch(req.url, { headers: headers?.() ?? {} });
+          return r.ok ? parseDgt(await r.arrayBuffer()) : null;
+        });
+      }
+      if (!covers(home.lat, home.lon) || inside(b)) return false;
       const req = requestFor(b, MARGIN);
       if (!req) return false;
-      if (pending?.url === req.url) return pending.job;
       // In Sicily both are asked at once: the Region's 2 m model is the
       // ground, TINITALY fills its sea cells, and if the Region's server is
       // down TINITALY is the ground on its own -- what the app had before.
       // Measured 2026-11-08 over the 3D view's 1.2 km square at Calava: 752 x
       // 750 cells, 2.3 MB, 6.1 s from the Region and 118 ms to build, half of
       // it filling sea cells. The plan waits unchecked meanwhile, as before.
-      const sreq = sitrCovers(path[0].lat, path[0].lon) ? sitrRequestFor(b, MARGIN) : null;
-      const job = (async () => {
-        try {
-          const [t, sbuf] = await Promise.all([
-            fetch(req.url).then(async (r) => (r.ok ? parseAsciiGrid(await r.text()) : null)).catch(() => null),
-            sreq ? fetch(sreq.url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null) : null,
-          ]);
-          let g = t;
-          if (sbuf) {
-            try { g = sitrGrid(sbuf, sreq, t) ?? t; } catch { g = t; }
-          }
-          if (!g) return false;
-          const home = gridXY(g, path[0].lat, path[0].lon);
-          const d = datumAt(g, home.east, home.north);
-          if (d === null) return false;
-          grid = g;
-          datum = d;
-          version++;
-          return true;
-        } catch {
-          return false;
-        } finally {
-          pending = null;
-        }
-      })();
-      pending = { url: req.url, job };
-      return job;
+      const sreq = sitrCovers(home.lat, home.lon) ? sitrRequestFor(b, MARGIN) : null;
+      return load(req.url, home, async () => {
+        const [t, sbuf] = await Promise.all([
+          fetch(req.url).then(async (r) => (r.ok ? parseAsciiGrid(await r.text()) : null)).catch(() => null),
+          sreq ? fetch(sreq.url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null) : null,
+        ]);
+        if (!sbuf) return t;
+        try { return sitrGrid(sbuf, sreq, t) ?? t; } catch { return t; }
+      });
     },
     // The lowest a station may fly at a spot, above the takeoff datum, for the
     // planner's surfaceFloor -- the same contract as the survey's floorAt: 0

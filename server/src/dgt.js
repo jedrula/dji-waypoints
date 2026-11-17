@@ -85,6 +85,10 @@ export function createDgtStore({ dir, load = null }) {
       const [ox, oy] = im.getOrigin();
       v = { z, w: im.getWidth(), h: im.getHeight(), ox, oy, nodata: im.getGDALNoData() };
     }
+    // A miss is not remembered: a tile copied in while the service runs must
+    // be found on the next request, which a cached null prevented -- the very
+    // 2026-11-13 Lagos 404 that fileFor's re-read exists to fix.
+    if (v === null) return null;
     cache.set(key, v);
     while (cache.size > KEEP) cache.delete(cache.keys().next().value);
     return v;

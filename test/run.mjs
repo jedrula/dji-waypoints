@@ -2901,6 +2901,29 @@ console.log('\nthe ground in Portugal (DGT LiDAR through the service)');
   ok('and checks against it', t.checkFlight(m, 3).hits === 1);
   const down = createTerrain({ service: () => 'http://svc', fetch: async () => ({ ok: false, status: 404 }) });
   ok('no tiles there: nothing loaded, nothing claimed', await down.ensure(m) === false && down.checkFlight(m, 3) === null);
+  ok('the grid says where it has ground', t.has(west.lat, west.lon) && !t.has(51.11, 17.03));
+  // floorAt's zero follows the CURRENT takeoff: from the sea row (ground 0)
+  // every floor is 2 m higher than from the land (ground 2).
+  const onLand = t.floorAt(east.lat, east.lon, 3);
+  const sea = ll(e0 + 50.5, n0 + 1.0);   // corners on the sea row and the one above
+  await t.ensure({ exported: [{ ...sea, alt: 30 }, { ...east, alt: 30 }] });
+  ok('the floor is measured from this flight\'s takeoff, not the first one\'s', near(t.floorAt(east.lat, east.lon, 3) - onLand, 2, 1e-6), `${onLand} -> ${t.floorAt(east.lat, east.lon, 3)}`);
+  // Two requests in flight: the older answering last must not replace the
+  // newer grid.
+  {
+    const wire2 = encodeGrid({ cols: N, rows: N, e0: e0 + 7, n0, cell: 1, tiles: 1, found: 1, surface, ground });
+    const buf2 = wire2.buffer.slice(wire2.byteOffset, wire2.byteOffset + wire2.byteLength);
+    let first = true;
+    const tr = createTerrain({ service: () => 'http://svc', fetch: async () => {
+      const slow = first; first = false;
+      if (slow) await new Promise((r) => setTimeout(r, 30));
+      return { ok: true, arrayBuffer: async () => (slow ? buf2 : buf) };
+    } });
+    const older = tr.ensure({ exported: [{ ...west, alt: 30 }] });
+    const newer = tr.ensure({ exported: [{ ...west, alt: 30 }, { ...east, alt: 30 }] });
+    const got = [await newer, await older];
+    ok('a late answer to an older request does not replace the newer grid', got[0] === true && got[1] === false && tr.grid().e0 === e0, JSON.stringify([got, tr.grid()?.e0 - e0]));
+  }
 }
 
 console.log('\na painted facade (js/facade.js)');
@@ -2948,6 +2971,18 @@ console.log('\na painted facade (js/facade.js)');
   ok('the plan is the facade pass alone', m.passes.length === 1 && m.passes[0].name === 'Facade' && m.exported.length === st.pts.length);
   ok('and a surface floor does not lift it over the roof', m.exported.every((w2, i) => w2.alt === st.pts[i].alt));
   ok('one photo per waypoint', m.stats.photos === m.exported.length);
+  {
+    const site = { points: wallCells.slice(0, 4).map((c, i) => ({ id: 'w' + i, lat: c.lat, lon: c.lon, height: 15 })), shape: 'hull' };
+    const base = { ...DEFAULTS, nadir: false, oblique: false, transect: false, orbit: false, surround: false, context: false,
+      establish: true, painted: { name: 'Facade', detail: '', pts: st.pts.map((w2) => ({ ...w2, speed: 3 })) }, speed: 10 };
+    const fast = planMission(site, base, CAMERAS.mini5pro);
+    ok('the slider does not lift a facade\'s 3 m/s cap', fast.exported.filter((q) => q.pass === 'facade').every((q) => q.speed === 3)
+       && fast.exported.filter((q) => q.pass === 'establish').every((q) => q.speed === 10));
+    const iv = planMission(site, { ...base, photoMode: 'interval' }, CAMERAS.mini5pro);
+    const count = (mm, pass) => mm.exported.filter((q) => q.pass === pass).length;
+    ok('interval mode keeps every facade station and every ring point', count(iv, 'facade') === st.pts.length && count(iv, 'establish') === count(fast, 'establish'),
+       `${count(iv, 'facade')}/${st.pts.length}, ${count(iv, 'establish')}/${count(fast, 'establish')}`);
+  }
   // With the outer ring, which the app always adds to a wall: it goes ROUND
   // the wall's stations. Sized from the stops planned before it -- none, with
   // a facade -- it was a 15 m ring beside the column at Lagos, 2026-11-16.

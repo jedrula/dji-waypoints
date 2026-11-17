@@ -950,6 +950,9 @@ export function pointsFromRect(rect, height = 0) {
 // `site` is what you tapped: `{ points: [{lat, lon, height}], shape }`. The
 // footprint derived from those points is what gets flown -- see js/shape.js for
 // why that derivation is a table rather than a rule.
+// The passes flown as straight legs, which interval mode reduces to their turns.
+const STRAIGHT_PASSES = new Set(['nadir', 'oblique', 'transect']);
+
 export function planMission(site, opts, cam) {
   const p = { ...DEFAULTS, ...opts };
   const points = site?.points ?? [];
@@ -1327,7 +1330,10 @@ export function planMission(site, opts, cam) {
   // A distance trigger fires one frame; the fan only exists in waypoint mode.
   const shotsPerStop = p.photoMode === 'interval' ? 1 : Math.max(1, p.shotsPerStop);
   waypoints.forEach((w) => {
-    w.speed = w.pass === 'transit' ? p.approachSpeed : p.speed;
+    // A pass may cap its own speed -- a facade or slope station 10 m off a
+    // surface flies at 3 m/s (app.js withPainted) -- and the slider must not
+    // lift it back: it did, and a wall was flown at whatever the slider said.
+    w.speed = w.pass === 'transit' ? p.approachSpeed : Math.min(p.speed, w.speed ?? Infinity);
     // The context ring picks its own two frames -- the horizon and the tie-in
     // are a specific pair, not a fan centred on one pitch -- so leave them
     // alone. A distance trigger can only fire one frame, so interval mode
@@ -1339,17 +1345,17 @@ export function planMission(site, opts, cam) {
     w.shots = fanPitches(w.pitch, w.pass === 'transit' ? 1 : shotsPerStop, p.shotSpread, cam);
   });
 
-  // In interval mode only the turns of the grid legs are waypoints; the photos
-  // come from a distance-triggered action group. Ring points are all kept --
-  // a circle reduced to its endpoints is a straight line.
+  // In interval mode only the turns of the straight legs are waypoints; the
+  // photos come from a distance-triggered action group. Everything else keeps
+  // every point: a ring reduced to its endpoints is a straight line, and a
+  // facade or slope station is a photo with its own heading and pitch. This
+  // was a list of the passes to KEEP, and every pass added since -- the tight
+  // ring, the establishing ring, the facade, the slope -- was cut to its ends.
   let exported = waypoints;
   let photos = waypoints.reduce((n, w) => n + (w.photo === false ? 0 : w.shots.length), 0);
   if (p.photoMode === 'interval') {
-    exported = waypoints.filter((w, i) => {
-      if (w.pass === 'orbit' || w.pass === 'surround' || w.pass === 'context'
-          || w.pass === 'transit') return true;
-      return w.lineStart || i === waypoints.length - 1 || waypoints[i + 1]?.lineStart;
-    });
+    exported = waypoints.filter((w, i) => !STRAIGHT_PASSES.has(w.pass)
+      || w.lineStart || i === waypoints.length - 1 || waypoints[i + 1]?.lineStart);
   }
   exported.forEach((w, i) => { w.exportIndex = i; });
 

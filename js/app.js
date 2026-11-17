@@ -2915,7 +2915,9 @@ function planPaintAware(p) {
 let polandGround = null;   // { key, grid }
 async function polandGroundForPaint() {
   const s = lidar?.surfaceGrid?.();
-  if (!s || polandGround?.key === s.key) return false;
+  // GUGiK's NMT is Poland's: anywhere else the request is a PUWG92 box 27
+  // degrees off its meridian, and the stroke's plan waited ~50 s on it.
+  if (!s || !inPoland(s.home.lat, s.home.lon) || polandGround?.key === s.key) return false;
   const req = nmtRequestFor(s, serviceUrl());
   if (!req) return false;
   try {
@@ -2930,7 +2932,14 @@ async function polandGroundForPaint() {
     return false;
   }
 }
-const paintGrid = () => paintGround.grid() ?? terrain.grid() ?? polandGround?.grid ?? null;
+// The first that has ground under the paint: each keeps its last grid after
+// you move on, and Portugal's, checked first, made a Polish wall plan nothing.
+function paintGrid() {
+  const at = state.paint?.[0];
+  if (!at) return null;
+  return [paintGround.grid(), terrain.grid(), polandGround?.grid]
+    .find((g) => g && groundAt(g, at.lat, at.lon) !== null) ?? null;
+}
 const FACADE_STANDOFF = 10;   // m from the wall's outermost point; asked for on 2026-11-13
 // m off a slope's surface (canopy included). Chosen, not measured for image
 // quality: twice the wall's, because a 120 x 70 m slope at 30 degrees is 1,032
@@ -2978,11 +2987,12 @@ function withPainted(p) {
 // The survey as the planner's floor, when the survey view has it loaded.
 function surveyFloor() {
   const clr = clearance();
-  // The terrain first: it is only ever loaded outside Poland, where the
-  // survey's floorAt has nothing and answers 0.
-  if (terrain.ready()) return (lat, lon) => terrain.floorAt(lat, lon, clr);
-  if (!lidar?.floorAt) return null;
-  return (lat, lon) => lidar.floorAt(lat, lon, clr);
+  if (!terrain.ready() && !lidar?.floorAt) return null;
+  // Per point, from whichever source has ground there. It was the terrain
+  // whenever one was loaded at all -- and a grid stays loaded after you move
+  // on, so a Wroclaw site planned after a Lagos one read Portugal's grid, got
+  // 0 everywhere, and no station was lifted over the survey's trees.
+  return (lat, lon) => (terrain.has(lat, lon) ? terrain.floorAt(lat, lon, clr) : lidar?.floorAt?.(lat, lon, clr) ?? 0);
 }
 const GRID_PASSES = new Set(['nadir', 'oblique', 'establish', 'surround', 'context', 'transit', 'bridge']);
 function liftToClear(v0) {

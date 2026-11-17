@@ -2702,7 +2702,10 @@ $('tipPaint').addEventListener('click', async () => {
 async function paintToSite(cells) {
   const got = paintedSite(cells);
   if (!got) return;
-  await polandGround.update(lidar);
+  // Poland's bare earth, for a wall or slope, without waiting for it: the
+  // stroke is planned now and again when the grid lands. Awaited, a stroke
+  // showed nothing until the NMT answered -- seconds on a cold tile.
+  polandGround.update(lidar).then((arrived) => { if (arrived && state.paint === cells) computePlan(); });
   // Auto-fit's altitudes and rings mean nothing to a wall (js/painted.js).
   if (wallOf(cells)) tuned = true;
   detailBaseAlt = null;

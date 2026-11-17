@@ -1201,27 +1201,31 @@ function autoFit() {
   }
   const m = picked?.mission;
   if (!m) return;
-  // Replan only if the fit changed something. computePlan schedules a settle
-  // and the settle runs this again, so an unconditional computePlan here was a
-  // loop: a replan every ~400 ms for as long as nobody touched a slider, each
-  // one redrawing the 3D view -- 21 in 20 s measured at Cybulskiego on
-  // 2026-11-17, and the view "jumped" whenever the mouse happened to be on a
-  // control.
-  const ctl = ['altitude', 'orbitRings', 'surround', 'context', 'photoMode'];
-  const before = ctl.map((id) => ($(id).type === 'checkbox' ? $(id).checked : $(id).value)).join('|');
-  $('altitude').value = m.params.altitude;
-  $('orbitRings').value = String(m.params.orbitRings);
-  // One direction only. proposePlan drops passes that do not fit the battery,
-  // and honouring that is the point of it -- but it must never switch one ON,
-  // because the plan opens with the nadir grid alone and the rest are yours to
-  // add. It used to write `= m.params.surround` and so re-enabled the surround
-  // ring on the first settle after the view opened, which made "start simple"
-  // last about a second.
-  if (!m.params.surround) $('surround').checked = false;
-  if (!m.params.context) $('context').checked = false;
-  $('photoMode').value = m.params.photoMode;
-  const after = ctl.map((id) => ($(id).type === 'checkbox' ? $(id).checked : $(id).value)).join('|');
-  if (after !== before) computePlan();
+  replanIfChanged(() => {
+    $('altitude').value = m.params.altitude;
+    $('orbitRings').value = String(m.params.orbitRings);
+    // One direction only. proposePlan drops passes that do not fit the battery,
+    // and honouring that is the point of it -- but it must never switch one ON,
+    // because the plan opens with the nadir grid alone and the rest are yours to
+    // add. It used to write `= m.params.surround` and so re-enabled the surround
+    // ring on the first settle after the view opened, which made "start simple"
+    // last about a second.
+    if (!m.params.surround) $('surround').checked = false;
+    if (!m.params.context) $('context').checked = false;
+    $('photoMode').value = m.params.photoMode;
+  });
+}
+
+// The settle's adjusters -- autoFit, ensureClear -- write settings, and a
+// replan schedules the settle again. So an adjuster replans only when it
+// changed something, and the cycle ends when nothing does. autoFit replanned
+// unconditionally and looped: a replan every ~400 ms for as long as nobody
+// touched a slider, each one redrawing the 3D view -- 21 in 20 s measured at
+// Cybulskiego on 2026-11-17, and the view "jumped" wherever the mouse was.
+function replanIfChanged(write) {
+  const before = JSON.stringify(uiValues());
+  write();
+  if (JSON.stringify(uiValues()) !== before) computePlan();
 }
 $('refit').addEventListener('click', () => { tuned = false; autoFit(); toast('Re-fitted to the site.'); });
 
@@ -3078,11 +3082,11 @@ function ensureClear() {
   // step down until one does.
   if (!safe) { applyDetail(detailNow().level); return; }
   if (safe.unchecked) return;
-  controls.orbitStandoff.el.value = safe.v.orbitStandoff;
-  $('altitude').value = safe.v.altitude;
-  pinned = { orbitHeights: safe.v.orbitHeights ?? null, transectHeights: safe.v.transectHeights ?? null };
-  readOuts();
-  computePlan();
+  replanIfChanged(() => {
+    controls.orbitStandoff.el.value = safe.v.orbitStandoff;
+    $('altitude').value = safe.v.altitude;
+    pinned = { orbitHeights: safe.v.orbitHeights ?? null, transectHeights: safe.v.transectHeights ?? null };
+  });
 }
 
 $('detail').addEventListener('input', () => {

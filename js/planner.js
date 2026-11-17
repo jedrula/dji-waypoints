@@ -937,6 +937,134 @@ export function pointsFromRect(rect, height = 0) {
 // `site` is what you tapped: `{ points: [{lat, lon, height}], shape }`. The
 // footprint derived from those points is what gets flown -- see js/shape.js for
 // why that derivation is a table rather than a rule.
+// A dome round each thing tapped or painted, nearest-first, with a tight ring
+// inside anything with an area the survey can vouch for, and transit legs
+// over the top between them. Returns the points in flying order, the pass
+// entries for the list, and the tallest thing's ring heights -- the only ones
+// the altitude scale shows and the 3D view can pin.
+function orbitPass({ subjects, hazards, f, cam, p }) {
+  // Nearest-first, so the route walks from one thing to the next rather than
+  // criss-crossing the site between them.
+  const order = [...subjects];
+  const visited = [];
+  let at = { x: 0, y: 0 };
+  while (order.length) {
+    let best = 0;
+    for (let i = 1; i < order.length; i++) {
+      if (Math.hypot(order[i].x - at.x, order[i].y - at.y)
+          < Math.hypot(order[best].x - at.x, order[best].y - at.y)) best = i;
+    }
+    const [next] = order.splice(best, 1);
+    visited.push(next);
+    at = next;
+  }
+
+  const rings = Math.max(1, p.orbitRings);
+  const pts = [];
+  const passes = [];
+  let count = 0;
+  let tightCount = 0;
+  let tallest = null;
+  const flownRings = [];
+
+  // Getting from one dome to the next is a leg like any other, and the
+  // aircraft flies it straight. A dome round a bush sits at three metres and
+  // the next one is across the site, so the direct line between them goes
+  // through whatever stands in between -- which is exactly the tree you
+  // marked. Climb out of each dome and travel above everything.
+  //
+  // The vertical part is safe by construction: it rises from a station that
+  // is already standing clear of its own subject. The horizontal part is at
+  // transitZ, which clears the tallest thing on the site by the clearance.
+  const transitZ = Math.max(...hazards.map((q) => q.height)) + (p.subjectClearance ?? 2);
+  const overhead = (w, z = transitZ) => ({
+    ...w, alt: z, photo: false, transit: true,
+    heading: { mode: 'followWayline' }, pitch: -90, lineStart: false,
+  });
+  for (const subject of visited) {
+    const r = objectPass({
+      subject,
+      // Everything solid except this thing itself -- including what was
+      // imported, which the rings must clear even though they never orbit it.
+      others: hazards.filter((o) => o !== subject
+        && !(Math.abs(o.x - subject.x) < 0.01 && Math.abs(o.y - subject.y) < 0.01)),
+      f, cam, frontOverlap: p.frontOverlap, rings,
+      clearance: p.subjectClearance ?? 2, pitchOverride: p.orbitPitch,
+      standoff: p.orbitStandoff ?? 0,
+      surfaceFloor: p.surfaceFloor,
+      // Only the tallest subject's rings drive the altitude scale, and only
+      // its heights are the ones the 3D view can pin -- see orbitHeightsUsed.
+      pinned: p.orbitHeights,
+    });
+    // And a tight ring OVER an area -- inside it, low -- where the survey can
+    // vouch for the height at every station. The dome stands outside the
+    // whole footprint (half its span, plus clearance, plus 2 m), so over a
+    // painted playground every frame was taken from beyond its edge;
+    // Andrzej: "why dont we do a regular or semi-regular smaller ring above
+    // the drawn area at lower height". Only for something with an area to
+    // be inside of, and only with the survey, which is what keeps it clear.
+    const tight = p.surfaceFloor && subject.kind === 'capture' && subject.span >= 8
+      ? tightRing({ subject, f, cam, frontOverlap: p.frontOverlap,
+        clearance: p.subjectClearance ?? 2, surfaceFloor: p.surfaceFloor })
+      : [];
+    if (tight.length) {
+      // Into it over the top, like into any ring: straight across from the
+      // dome's last station at tight-ring height ran through a crown at
+      // Emilii Plater. At the higher of the two rings' tops, then straight
+      // down onto the first tight station, whose column is clear.
+      const hopZ = Math.max(...tight.map((q) => q.alt), ...r.pts.map((q) => q.alt));
+      r.pts = [...r.pts, overhead(tight[0], hopZ), ...tight];
+      tightCount += tight.length;
+    }
+    if (r.pts.length) {
+      // Only worth the two waypoints when the ring is actually below the
+      // transit height: a dome round the tallest thing already ends up there.
+      const needsLift = r.heights.some((h) => h < transitZ - 0.5);
+      // With the survey under it, the way in and out is at the ring's own
+      // highest station: a station is lifted over whatever stands beside
+      // it, so the column above every station is clear, and arriving at the
+      // top of the ring then dropping straight down onto the first one
+      // cannot clip what the ring climbs over. At the subject's height plus
+      // clearance -- 6 m over a playground -- the way in ran straight
+      // through the crowns round the courtyard at Emilii Plater.
+      const inZ = p.surfaceFloor ? Math.max(transitZ, ...r.pts.map((q) => q.alt)) : transitZ;
+      if (needsLift || p.surfaceFloor) pts.push(overhead(r.pts[0], inZ));
+      pts.push(...r.pts);
+      if (needsLift || p.surfaceFloor) pts.push(overhead(r.pts[r.pts.length - 1], inZ));
+    }
+    count += r.pts.length;
+    flownRings.push(r.heights.length);
+    if (!tallest || subject.height > tallest.subject.height) tallest = { subject, r };
+  }
+  const nCap = visited.filter((q) => q.kind === 'capture').length;
+  const nObs = visited.length - nCap;
+  // A dome squeezed between a raised floor and a short subject honestly flies
+  // fewer rings than were asked for, so report what was flown.
+  const ringTally = [...new Set(flownRings)].sort((a, b) => b - a)
+    .map((n) => `${flownRings.filter((x) => x === n).length}\u00d7${n}`)
+    .join(', ');
+  const sameEverywhere = new Set(flownRings).size === 1;
+  if (tightCount) {
+    passes.push({ name: 'Tight ring', count: tightCount,
+      detail: 'inside the painted area, low, each station clear of what stands beside it' });
+  }
+  passes.push({
+    name: `Orbit ${visited.length} thing${visited.length === 1 ? '' : 's'}`,
+    count,
+    // The radius is in here because it is the number the standoff slider
+    // moves, and until it was shown there was no way to tell whether a drag
+    // had done anything: the rings are 50 m off a 40 m tower by default, and
+    // that reads as "enormous" rather than as "the framing distance".
+    detail: `${sameEverywhere ? `${flownRings[0]} ring${flownRings[0] === 1 ? '' : 's'} each`
+      : `rings ${ringTally}`} · tallest ${tallest.subject.height.toFixed(0)} m`
+      + ` · r = ${Math.round(Math.max(...tallest.r.radii))} m`
+      + `${nObs ? ` · ${nCap} tapped, ${nObs} obstacles` : ''}`,
+  });
+  // The altitude scale can only speak for one set of heights, so it speaks
+  // for the tallest thing -- the one whose rings reach highest.
+  return { pts, passes, heights: tallest.r.heights };
+}
+
 // The passes flown as straight legs, which interval mode reduces to their turns.
 const STRAIGHT_PASSES = new Set(['nadir', 'oblique', 'transect']);
 
@@ -1058,128 +1186,12 @@ export function planMission(site, opts, cam) {
     }
   }
   if (p.orbit && subjects.length) {
-    // Nearest-first, so the route walks from one thing to the next rather than
-    // criss-crossing the site between them.
-    const order = [...subjects];
-    const visited = [];
-    let at = { x: 0, y: 0 };
-    while (order.length) {
-      let best = 0;
-      for (let i = 1; i < order.length; i++) {
-        if (Math.hypot(order[i].x - at.x, order[i].y - at.y)
-            < Math.hypot(order[best].x - at.x, order[best].y - at.y)) best = i;
-      }
-      const [next] = order.splice(best, 1);
-      visited.push(next);
-      at = next;
-    }
-
-    const rings = Math.max(1, p.orbitRings);
-    let count = 0;
-    let tightCount = 0;
-    let tallest = null;
-    const flownRings = [];
-
-    // Getting from one dome to the next is a leg like any other, and the
-    // aircraft flies it straight. A dome round a bush sits at three metres and
-    // the next one is across the site, so the direct line between them goes
-    // through whatever stands in between -- which is exactly the tree you
-    // marked. Climb out of each dome and travel above everything.
-    //
-    // The vertical part is safe by construction: it rises from a station that
-    // is already standing clear of its own subject. The horizontal part is at
-    // transitZ, which clears the tallest thing on the site by the clearance.
-    const transitZ = Math.max(...hazards.map((q) => q.height)) + (p.subjectClearance ?? 2);
-    const overhead = (w, z = transitZ) => ({
-      ...w, alt: z, photo: false, transit: true,
-      heading: { mode: 'followWayline' }, pitch: -90, lineStart: false,
-    });
-    for (const subject of visited) {
-      const r = objectPass({
-        subject,
-        // Everything solid except this thing itself -- including what was
-        // imported, which the rings must clear even though they never orbit it.
-        others: hazards.filter((o) => o !== subject
-          && !(Math.abs(o.x - subject.x) < 0.01 && Math.abs(o.y - subject.y) < 0.01)),
-        f, cam, frontOverlap: p.frontOverlap, rings,
-        clearance: p.subjectClearance ?? 2, pitchOverride: p.orbitPitch,
-        standoff: p.orbitStandoff ?? 0,
-        surfaceFloor: p.surfaceFloor,
-        // Only the tallest subject's rings drive the altitude scale, and only
-        // its heights are the ones the 3D view can pin -- see orbitHeightsUsed.
-        pinned: p.orbitHeights,
-      });
-      // And a tight ring OVER an area -- inside it, low -- where the survey can
-      // vouch for the height at every station. The dome stands outside the
-      // whole footprint (half its span, plus clearance, plus 2 m), so over a
-      // painted playground every frame was taken from beyond its edge;
-      // Andrzej: "why dont we do a regular or semi-regular smaller ring above
-      // the drawn area at lower height". Only for something with an area to
-      // be inside of, and only with the survey, which is what keeps it clear.
-      const tight = p.surfaceFloor && subject.kind === 'capture' && subject.span >= 8
-        ? tightRing({ subject, f, cam, frontOverlap: p.frontOverlap,
-          clearance: p.subjectClearance ?? 2, surfaceFloor: p.surfaceFloor })
-        : [];
-      if (tight.length) {
-        // Into it over the top, like into any ring: straight across from the
-        // dome's last station at tight-ring height ran through a crown at
-        // Emilii Plater. At the higher of the two rings' tops, then straight
-        // down onto the first tight station, whose column is clear.
-        const hopZ = Math.max(...tight.map((q) => q.alt), ...r.pts.map((q) => q.alt));
-        r.pts = [...r.pts, overhead(tight[0], hopZ), ...tight];
-        tightCount += tight.length;
-      }
-      if (r.pts.length) {
-        // Only worth the two waypoints when the ring is actually below the
-        // transit height: a dome round the tallest thing already ends up there.
-        const needsLift = r.heights.some((h) => h < transitZ - 0.5);
-        // With the survey under it, the way in and out is at the ring's own
-        // highest station: a station is lifted over whatever stands beside
-        // it, so the column above every station is clear, and arriving at the
-        // top of the ring then dropping straight down onto the first one
-        // cannot clip what the ring climbs over. At the subject's height plus
-        // clearance -- 6 m over a playground -- the way in ran straight
-        // through the crowns round the courtyard at Emilii Plater.
-        const inZ = p.surfaceFloor ? Math.max(transitZ, ...r.pts.map((q) => q.alt)) : transitZ;
-        if (needsLift || p.surfaceFloor) add([overhead(r.pts[0], inZ)]);
-        add(r.pts);
-        if (needsLift || p.surfaceFloor) add([overhead(r.pts[r.pts.length - 1], inZ)]);
-      }
-      count += r.pts.length;
-      flownRings.push(r.heights.length);
-      if (!tallest || subject.height > tallest.subject.height) tallest = { subject, r };
-    }
-    // The altitude scale can only speak for one set of heights, so it speaks
-    // for the tallest thing -- the one whose rings reach highest.
-    orbitHeightsUsed = tallest.r.heights;
-    tallest.r.heights.forEach((h, i) => {
-      if (!heightLevels.some((lv) => Math.abs(lv.z - h) < 0.05)) {
-        heightLevels.push({ kind: 'orbit', index: i, z: h });
-      }
-    });
-    const nCap = visited.filter((q) => q.kind === 'capture').length;
-    const nObs = visited.length - nCap;
-    // A dome squeezed between a raised floor and a short subject honestly flies
-    // fewer rings than were asked for, so report what was flown.
-    const ringTally = [...new Set(flownRings)].sort((a, b) => b - a)
-      .map((n) => `${flownRings.filter((x) => x === n).length}\u00d7${n}`)
-      .join(', ');
-    const sameEverywhere = new Set(flownRings).size === 1;
-    if (tightCount) {
-      passes.push({ name: 'Tight ring', count: tightCount,
-        detail: 'inside the painted area, low, each station clear of what stands beside it' });
-    }
-    passes.push({
-      name: `Orbit ${visited.length} thing${visited.length === 1 ? '' : 's'}`,
-      count,
-      // The radius is in here because it is the number the standoff slider
-      // moves, and until it was shown there was no way to tell whether a drag
-      // had done anything: the rings are 50 m off a 40 m tower by default, and
-      // that reads as "enormous" rather than as "the framing distance".
-      detail: `${sameEverywhere ? `${flownRings[0]} ring${flownRings[0] === 1 ? '' : 's'} each`
-        : `rings ${ringTally}`} · tallest ${tallest.subject.height.toFixed(0)} m`
-        + ` · r = ${Math.round(Math.max(...tallest.r.radii))} m`
-        + `${nObs ? ` · ${nCap} tapped, ${nObs} obstacles` : ''}`,
+    const o = orbitPass({ subjects, hazards, f, cam, p });
+    add(o.pts);
+    passes.push(...o.passes);
+    orbitHeightsUsed = o.heights;
+    o.heights.forEach((h, i) => {
+      if (!heightLevels.some((lv) => Math.abs(lv.z - h) < 0.05)) heightLevels.push({ kind: 'orbit', index: i, z: h });
     });
   }
   if (p.surround) {

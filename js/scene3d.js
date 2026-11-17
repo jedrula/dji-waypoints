@@ -1701,10 +1701,17 @@ export function createScene3D(canvas) {
   // the facade once measured from its own first station instead, 0.33 m off
   // this, and flew its bottom row 3.7 m from a van it was floored 4 m above
   // (Cybulskiego 22, Wroclaw, 2026-11-16).
-  function takeoffLift(lat, lon) {
-    if (meshMode || !loaded?.meta || heights?.datum === undefined) return 0;
-    const own = groundAt(loaded.meta, loaded.height, lat, lon);
-    return own === null ? 0 : own - heights.datum;
+  //
+  // Against the heights given, which default to the ones up now. A grid handed
+  // out (surfaceGrid) keeps ITS heights' zero: over the LiDAR that zero is the
+  // ground under the current plan's first waypoint, so it moves with every
+  // plan, and a copy measured from one zero with altitude 0 read off the next
+  // put every station of a slope 45 m underground at Kadzielnia (2026-11-17)
+  // -- the quarry rim and its pit.
+  function takeoffLift(lat, lon, h = heights, src = loaded, mesh = meshMode) {
+    if (mesh || !src?.meta || h?.datum === undefined) return 0;
+    const own = groundAt(src.meta, src.height, lat, lon);
+    return own === null ? 0 : own - h.datum;
   }
 
   function checkMesh(m = mission, clr = clearM) {
@@ -3744,14 +3751,55 @@ export function createScene3D(canvas) {
   // them, 17 MB across the two arrays.
   const MAX_SIDE_M = 1200;
 
+  const CROP_CELL = 0.5;   // m, the survey tiles' own cell
+  const SURVEY_TILE = 500; // m, one survey tile's edge
+
+  // The LiDAR surface under the flight: the crop, its tiles, the map draped
+  // over it and the buildings standing on it. Cached by crop -- the same
+  // flight asks again on every replan.
   async function loadFor(lat, lon, { signal } = {}) {
     boot();
     const here = await ask(`/v1/locate?lat=${lat}&lon=${lon}`, { signal });
     if (!here.ok) throw new Error('outside the survey');
     const { tile } = await here.json();
+    const crop = cropFor(lat, lon);
+    if (loaded && loaded.key === crop.key) return loaded;
 
-    // The ground to cover: the flight, plus the margin, squared off -- or, with
-    // no flight yet, the point the view was anchored at and nothing more.
+    const { parts, skipped } = await surveyTiles(crop, signal);
+    if (!parts.length) throw new Error('no LiDAR here');
+    const { e0, n0, side, cells } = crop;
+    const { base, height, kind } = stitch(parts, { e0, n0, side, cell: CROP_CELL });
+    const meta = {
+      grid: cells,
+      cellMetres: CROP_CELL,
+      tileMetres: side,
+      origin: { east: e0, north: n0 },
+      base: +base.toFixed(2),
+      bounds: (() => {
+        const sw = proj.inv(e0, n0);
+        const ne = proj.inv(e0 + side, n0 + side);
+        return { south: sw.lat, west: sw.lon, north: ne.lat, east: ne.lon };
+      })(),
+      // Which tiles this is made of, so the buildings can be asked for per tile
+      // and the status can say how wide the picture really is.
+      tiles: parts.map((q) => q.t),
+      wanted: crop.want.length,
+      // Context tiles nobody has built. Not an error, and not something to fix
+      // by building them: they are neighbourhood, and the aircraft is not
+      // going there.
+      unbuilt: skipped,
+    };
+    loaded = {
+      key: crop.key, tn: tile.tn, te: tile.te, meta, base: meta.base, height, kind,
+      ...(await drape(meta)),
+      buildings: await buildingsOn(meta, signal),
+    };
+    return loaded;
+  }
+
+  // The ground to cover: the flight, plus the margin, squared off -- or, with
+  // no flight yet, the point the view was anchored at and nothing more.
+  function cropFor(lat, lon) {
     const path = mission?.exported ?? mission?.waypoints
       ?? [{ lat: frameOf().lat0, lon: frameOf().lon0 }];
     let eMin = Infinity; let eMax = -Infinity; let nMin = Infinity; let nMax = -Infinity;
@@ -3764,22 +3812,12 @@ export function createScene3D(canvas) {
       const q = proj.fwd(lat, lon);
       eMin = eMax = q.east; nMin = nMax = q.north;
     }
-    const CELL = 0.5;
-    const TILE = 500;
-    const side = Math.min(
-      MAX_SIDE_M,
-      Math.max(eMax - eMin, nMax - nMin) + 2 * MARGIN_M,
-    );
-    const cells = Math.round(side / CELL);
+    const side = Math.min(MAX_SIDE_M, Math.max(eMax - eMin, nMax - nMin) + 2 * MARGIN_M);
+    const cells = Math.round(side / CROP_CELL);
     // Snapped to the cell grid the tiles use, so a stitched cell lines up with
     // the cell it is copied from and nothing is resampled.
-    const e0 = Math.round(((eMin + eMax) / 2 - side / 2) / CELL) * CELL;
-    const n0 = Math.round(((nMin + nMax) / 2 - side / 2) / CELL) * CELL;
-
-    const teA = Math.floor(e0 / TILE);
-    const teB = Math.floor((e0 + side - 0.001) / TILE);
-    const tnA = Math.floor(n0 / TILE);
-    const tnB = Math.floor((n0 + side - 0.001) / TILE);
+    const e0 = Math.round(((eMin + eMax) / 2 - side / 2) / CROP_CELL) * CROP_CELL;
+    const n0 = Math.round(((nMin + nMax) / 2 - side / 2) / CROP_CELL) * CROP_CELL;
     // WHICH TILES MAY COST SOMETHING, and this distinction is the whole reason
     // browsing around cannot quietly pull gigabytes.
     //
@@ -3796,8 +3834,8 @@ export function createScene3D(canvas) {
     // if they happen to be built already.
     const inTiles = (a0, a1, b0, b1) => {
       const out = [];
-      for (let tn = Math.floor(b0 / TILE); tn <= Math.floor((b1 - 0.001) / TILE); tn++) {
-        for (let te = Math.floor(a0 / TILE); te <= Math.floor((a1 - 0.001) / TILE); te++) {
+      for (let tn = Math.floor(b0 / SURVEY_TILE); tn <= Math.floor((b1 - 0.001) / SURVEY_TILE); tn++) {
+        for (let te = Math.floor(a0 / SURVEY_TILE); te <= Math.floor((a1 - 0.001) / SURVEY_TILE); te++) {
           out.push({ tn, te });
         }
       }
@@ -3806,14 +3844,18 @@ export function createScene3D(canvas) {
     // The flight's own footprint, with a few metres of slack so a waypoint on a
     // boundary does not depend on rounding.
     const flown = inTiles(eMin - 5, eMax + 5, nMin - 5, nMax + 5);
-    const isFlown = (t) => flown.some((f) => f.tn === t.tn && f.te === t.te);
     const want = inTiles(e0, e0 + side, n0, n0 + side);
-    const key = `${cells}|${e0}|${n0}|${want.map((t) => `${t.tn}/${t.te}`).join(',')}`;
-    if (loaded && loaded.key === key) return loaded;
+    return {
+      e0, n0, side, cells, want,
+      isFlown: (t) => flown.some((f) => f.tn === t.tn && f.te === t.te),
+      key: `${cells}|${e0}|${n0}|${want.map((t) => `${t.tn}/${t.te}`).join(',')}`,
+    };
+  }
 
-    // Flown tiles first, so the ground under the aircraft is there even if a
-    // context tile is slow. A tile that fails is skipped: better a surface with
-    // a hole in it, marked as unmeasured, than no surface at all.
+  // Flown tiles first, so the ground under the aircraft is there even if a
+  // context tile is slow. A tile that fails is skipped: better a surface with a
+  // hole in it, marked as unmeasured, than no surface at all.
+  async function surveyTiles({ want, isFlown }, signal) {
     const order = [...want].sort((a, b) => Number(isFlown(b)) - Number(isFlown(a)));
     const building = order.filter(isFlown).length;
     const parts = [];
@@ -3830,16 +3872,12 @@ export function createScene3D(canvas) {
         const metaRes = await poll(`/v1/scene/${t.tn}/${t.te}.json${flownOne ? '' : '?peek=1'}`, {
           signal,
           onWait: () => {
-            onStatus(
-              `First look at this ground${which} — building it from the LiDAR. `
-              + 'A few minutes and a few hundred megabytes.',
-            );
-            {
-              onLoading({ stage: `Building the survey for this ground${which}`,
-                detail: 'First visit here: the national LiDAR is downloaded and processed. '
-                  + 'A few minutes, once — after that it opens instantly.',
-                frac: null, since: Date.now() });
-            }
+            onStatus(`First look at this ground${which} — building it from the LiDAR. `
+              + 'A few minutes and a few hundred megabytes.');
+            onLoading({ stage: `Building the survey for this ground${which}`,
+              detail: 'First visit here: the national LiDAR is downloaded and processed. '
+                + 'A few minutes, once — after that it opens instantly.',
+              frac: null, since: Date.now() });
           },
         });
         const m = await metaRes.json();
@@ -3848,110 +3886,75 @@ export function createScene3D(canvas) {
         const g = m.grid;
         // Two bytes of height and one of class per cell, decompressed -- the
         // header length is the gzipped size and would overrun (see readAll).
-        const want = g * g * 3;
+        const bytes = g * g * 3;
         const buf = await poll(`/v1/scene/${t.tn}/${t.te}`, { signal })
-          .then((r) => readAll(r, want, (got) => {
-            onLoading({ stage: `Downloading the survey${which}`, frac: got / want,
-              detail: `${(got / 1048576).toFixed(1)} of ${(want / 1048576).toFixed(1)} MB` });
+          .then((r) => readAll(r, bytes, (got) => {
+            onLoading({ stage: `Downloading the survey${which}`, frac: got / bytes,
+              detail: `${(got / 1048576).toFixed(1)} of ${(bytes / 1048576).toFixed(1)} MB` });
           }));
-        parts.push({
-          t,
-          meta: m,
-          height: new Uint16Array(buf, 0, g * g),
-          kind: new Uint8Array(buf, g * g * 2, g * g),
-        });
+        parts.push({ t, meta: m, height: new Uint16Array(buf, 0, g * g), kind: new Uint8Array(buf, g * g * 2, g * g) });
       } catch (e) {
         if (signal?.aborted) throw e;
         // A context tile that is simply not built yet is the expected case, not
         // a failure: it is the reason `peek` exists.
-        if (isFlown(t)) console.warn(`tile ${t.tn}/${t.te} could not be loaded:`, e);
+        if (flownOne) console.warn(`tile ${t.tn}/${t.te} could not be loaded:`, e);
         else skipped++;
       }
     }
-    if (!parts.length) throw new Error('no LiDAR here');
+    return { parts, skipped };
+  }
 
-    const { base, height, kind } = stitch(parts, { e0, n0, side, cell: CELL });
-
-    const meta = {
-      grid: cells,
-      cellMetres: CELL,
-      tileMetres: side,
-      origin: { east: e0, north: n0 },
-      base: +base.toFixed(2),
-      bounds: (() => {
-        const sw = proj.inv(e0, n0);
-        const ne = proj.inv(e0 + side, n0 + side);
-        return { south: sw.lat, west: sw.lon, north: ne.lat, east: ne.lon };
-      })(),
-      // Which tiles this is made of, so the buildings can be asked for per tile
-      // and the status can say how wide the picture really is.
-      tiles: parts.map((q) => q.t),
-      wanted: want.length,
-      // Context tiles nobody has built. Not an error, and not something to fix
-      // by building them: they are neighbourhood, and the aircraft is not
-      // going there.
-      unbuilt: skipped,
-    };
-    const next = {
-      key,
-      tn: tile.tn,
-      te: tile.te,
-      meta,
-      base: meta.base,
-      height,
-      kind,
-      ortho: null,
-    };
-
-    // The picture comes from the map, always. The LiDAR measures the depth and
-    // the map provides the graphics, and that division is the whole design:
-    // look straight down at this surface and you are looking at the left-hand
-    // pane, because it is the same imagery.
-    //
-    // GUGiK's own orthophoto used to be fetched here in preference and it is
-    // gone. It was the better source on paper -- the same photograph the
-    // heights were measured from, in the same projection, no transform at all
-    // -- but it bought nothing that survived measurement, and it cost the
-    // thing that matters. It does not exist over most of the country, so the
-    // survey view fell back to flat classification colours and read as a grey
-    // abstraction; that was the original complaint. And the two panes showed
-    // different pictures of the same ground for no reason a user could see.
-    //
-    // The alignment worry that justified preferring it was tested rather than
-    // asserted -- see basemapTexture -- and the two agree to under a metre.
+  // The picture comes from the map, always. The LiDAR measures the depth and
+  // the map provides the graphics, and that division is the whole design:
+  // look straight down at this surface and you are looking at the left-hand
+  // pane, because it is the same imagery.
+  //
+  // GUGiK's own orthophoto used to be fetched here in preference and it is
+  // gone. It was the better source on paper -- the same photograph the
+  // heights were measured from, in the same projection, no transform at all
+  // -- but it bought nothing that survived measurement, and it cost the
+  // thing that matters. It does not exist over most of the country, so the
+  // survey view fell back to flat classification colours and read as a grey
+  // abstraction; that was the original complaint. And the two panes showed
+  // different pictures of the same ground for no reason a user could see.
+  //
+  // The alignment worry that justified preferring it was tested rather than
+  // asserted -- see basemapTexture -- and the two agree to under a metre.
+  async function drape(meta) {
     onStatus('Draping the map…');
     onLoading({ stage: 'Draping the map imagery…', frac: null });
     try {
       const got = await basemapTexture(meta);
-      next.ortho = got?.tex ?? null;
-      next.orthoBox = got?.box ?? null;
-      next.orthoMpp = got?.metresPerPixel ?? null;
+      return { ortho: got?.tex ?? null, orthoBox: got?.box ?? null, orthoMpp: got?.metresPerPixel ?? null };
     } catch (e) {
       // Classification colours instead, which is no less true -- but say so.
       // A bare catch here hid a ReferenceError through several rounds of
       // testing, and "the picture is missing" is indistinguishable from "this
       // ground has no picture" unless the error is spoken.
       console.warn('the map could not be draped:', e);
+      return { ortho: null };
     }
+  }
 
-    // The buildings, as solids with walls -- the one thing the surface cannot
-    // hold. Not fatal if it fails: the surface stands on its own and the wall
-    // marking goes back to being the only thing said about a facade, which is
-    // what yesterday's behaviour was.
-    // Per tile, like the surface, and the rings arrive in THAT tile's metres --
-    // so each is shifted into the stitch before anything downstream sees a
-    // mixture. Getting this wrong would mark walls half a kilometre from the
-    // buildings they belong to.
+  // The buildings, as solids with walls -- the one thing the surface cannot
+  // hold. Not fatal if it fails: the surface stands on its own and the wall
+  // marking goes back to being the only thing said about a facade, which is
+  // what yesterday's behaviour was.
+  // Per tile, like the surface, and the rings arrive in THAT tile's metres --
+  // so each is shifted into the stitch before anything downstream sees a
+  // mixture. Getting this wrong would mark walls half a kilometre from the
+  // buildings they belong to.
+  async function buildingsOn(meta, signal) {
     onStatus('Asking for the buildings…');
-    next.buildings = [];
+    const out = [];
     for (const t of meta.tiles) {
       try {
         const got = await ask(`/v1/buildings/${t.tn}/${t.te}`, { signal });
         if (!got.ok) continue;
-        const de = t.te * TILE - e0;
-        const dn = t.tn * TILE - n0;
+        const de = t.te * SURVEY_TILE - meta.origin.east;
+        const dn = t.tn * SURVEY_TILE - meta.origin.north;
         for (const b of (await got.json()).buildings ?? []) {
-          next.buildings.push({ ...b, ring: b.ring.map(([e, n]) => [e + de, n + dn]) });
+          out.push({ ...b, ring: b.ring.map(([e, n]) => [e + de, n + dn]) });
         }
       } catch (e) {
         // The surface stands on its own; the wall marking falls back to the
@@ -3959,9 +3962,132 @@ export function createScene3D(canvas) {
         console.warn(`buildings for ${t.tn}/${t.te} could not be loaded:`, e);
       }
     }
+    return out;
+  }
 
-    loaded = next;
-    return loaded;
+  // The camera rides along when the frame moves. Everything drawn is about to
+  // be rebuilt in the new frame, and a camera left at the old numbers looked
+  // at a spot the new origin's offset away -- the view leapt on the first
+  // brush stamp (it makes the plan, the plan brings its own origin), and the
+  // rest of the stroke landed on whatever was under the cursor then: three
+  // blocks smeared together at Lagos, 2026-11-13.
+  function carryCamera(from, to) {
+    if (!camera || !controls) return;
+    const a = proj.fwd(from.lat0, from.lon0);
+    const b = proj.fwd(to.lat0, to.lon0);
+    const shift = new THREE.Vector3(a.east - b.east, 0, -(a.north - b.north));
+    camera.position.add(shift);
+    controls.target.add(shift);
+    controls.update();
+  }
+
+  // Everything drawn from a flight, gone with it. Not the capture: it is not
+  // the plan's, and the frame it is drawn in survives (the anchor takes over),
+  // so it stays exactly where it was.
+  function dropMission() {
+    if (missionGroup) { scene.remove(missionGroup); dropFat(missionGroup); missionGroup = null; }
+    if (wireGroup) { scene.remove(wireGroup); wireGroup = null; }
+    meshHazard = null;
+    buildCapture();
+    buildLevelChips();
+    onMesh(null);
+    render();
+  }
+
+  // A ground without a mesh must not inherit the last one's. meshMode used to
+  // stay true, so the survey view kept drawing the previous city's tiles,
+  // buildWires measured heights off its grid, and buildSurface was never
+  // reached at all.
+  function leaveMesh() {
+    meshMode = false;
+    framedMesh = false;
+    dropMesh();
+    onMesh(null);
+  }
+
+  // Outside Poland there is no mesh and no LiDAR to ask the service for, only
+  // the app's own terrain grid (loadFromGround).
+  async function openTerrain(c) {
+    // Before anything is projected: see siteProjection in surface.js.
+    if (proj.name !== siteProjection(c.lon0).name) { setProjection(siteProjection(c.lon0)); loaded = null; }
+    leaveMesh();
+    onStatus('Building the 3D ground from the terrain model…');
+    onLoading({ stage: 'Building the 3D ground…', frac: null });
+    const terrain = await loadFromGround(c.lat0, c.lon0).catch(() => null);
+    if (!terrain) { await openFlat(c); return; }
+    buildSurface();
+    onLoading(null);
+    onStatus(`${loaded.meta.sources[0].year}${loaded.meta.bare ? ' bare earth — no trees or buildings in it' : ', roofs and trees included'}. `
+      + 'Paint what you want captured; the flight is still checked against the model itself.');
+    render();
+  }
+
+  // The mesh first, always, because where it exists it is the better picture
+  // by a wide margin -- centimetres against half a metre, and walls that were
+  // photographed rather than inferred. It is asked for before the LiDAR rather
+  // than instead of it, so the fallback costs one small request and not a
+  // heightfield built and thrown away. False when there is none here.
+  async function openMesh(c, signal) {
+    onStatus('Looking for a photogrammetric mesh…');
+    if (!loaded) onLoading({ stage: 'Looking for a detailed model…', frac: null });
+    const mesh = await loadMeshTile(c.lat0, c.lon0, { signal })
+      .catch(() => ({ ok: false, why: 'the mesh service did not answer' }));
+    if (!mesh.ok) return false;
+    const first = !framedMesh;
+    meshMode = true;
+    // Only the first time. Leaving the view and coming back used to reset the
+    // camera, so any trip to the map to click something cost you the angle
+    // you had lined up.
+    if (first) { frameCamera(); framedMesh = true; }
+    onLoading(null);
+    showMesh();
+    // The survey's trees on top (buildCloud), after the mesh is up.
+    if (cloud) buildCloud();
+    loadCloud();
+    // And then the neighbours you had last time, on top of the picture that
+    // is already up rather than instead of it -- the first tile is the one
+    // you are waiting for.
+    if (await restoreTiles({ signal })) showMesh();
+    return true;
+  }
+  function showMesh() {
+    reportMesh();
+    buildPads();
+    buildWires();
+    render();
+    sayMesh();
+  }
+
+  // No mesh over this ground, which is most of the country: the LiDAR
+  // heightfield, exactly as before.
+  async function openLidar(c, signal) {
+    leaveMesh();
+    onStatus('No mesh here — building the LiDAR surface instead…');
+    await loadFor(c.lat0, c.lon0, { signal });
+    onLoading({ stage: 'Building the 3D surface…', frac: 1 });
+    buildSurface();
+    onLoading(null);
+    onStatus(lidarSummary());
+    render();
+  }
+  function lidarSummary() {
+    const n = loaded.meta.tiles?.length ?? 1;
+    const plural = (k, one, many) => (k === 1 ? one : many);
+    return `${loaded.meta.sources?.[0]?.year ?? 'LiDAR'} survey, `
+      + `${loaded.meta.cellMetres * loaded.step} m cells, `
+      + `${(loaded.cells / 1000).toFixed(0)}k points, `
+      + `${plural(n, 'one tile', `${n} tiles stitched`)}, `
+      + 'heights above your takeoff point.'
+      + (loaded.missing
+        ? ` ${loaded.missing} ${plural(loaded.missing, 'tile', 'tiles')} would not build, so there `
+          + `${plural(loaded.missing, 'is a hole', 'are holes')} in it.`
+        : '')
+      + (loaded.meta.unbuilt
+        ? ` The ground around it is not surveyed yet — ${loaded.meta.unbuilt} `
+          + `neighbouring ${plural(loaded.meta.unbuilt, 'tile', 'tiles')}, not fetched, `
+          + 'because your flight does not go there.'
+        : '')
+      + (loaded.clipped ? ' The site is bigger than this view will stitch — what you see stops there.' : '');
   }
 
   const api = {
@@ -3980,20 +4106,7 @@ export function createScene3D(canvas) {
       // meridian convergence -- under a centimetre over the 700 m these tiles
       // are allowed to spread.
       if (m && was && anchor && !mission && moved) rebaseMesh(was, m.frame);
-      // The camera rides along. Everything drawn is about to be rebuilt in
-      // the new frame, and a camera left at the old numbers looked at a spot
-      // the new origin's offset away -- the view leapt on the first brush
-      // stamp (it makes the plan, the plan brings its own origin), and the
-      // rest of the stroke landed on whatever was under the cursor then:
-      // three blocks smeared together at Lagos, 2026-11-13.
-      if (m && was && moved && camera && controls) {
-        const a = proj.fwd(was.lat0, was.lon0);
-        const b = proj.fwd(m.frame.lat0, m.frame.lon0);
-        const shift = new THREE.Vector3(a.east - b.east, 0, -(a.north - b.north));
-        camera.position.add(shift);
-        controls.target.add(shift);
-        controls.update();
-      }
+      if (m && was && moved) carryCamera(was, m.frame);
       mission = m;
       // Only a real flight replaces the anchor. setMission(null) arrives on
       // every replan of an empty site -- the app clears the plan when the last
@@ -4013,18 +4126,7 @@ export function createScene3D(canvas) {
       // mission already nulled, so Clear left the last plan's orbits, its
       // chips and its camera wedges drawn over the mesh -- and every one of
       // them belonged to a plan that no longer existed.
-      if (!mission) {
-        if (missionGroup) { scene.remove(missionGroup); dropFat(missionGroup); missionGroup = null; }
-        if (wireGroup) { scene.remove(wireGroup); wireGroup = null; }
-        meshHazard = null;
-        // Not the capture: it is not this plan's, and the frame it is drawn in
-        // survives (the anchor takes over), so it stays exactly where it was.
-        buildCapture();
-        buildLevelChips();
-        onMesh(null);
-        render();
-        return;
-      }
+      if (!mission) { dropMission(); return; }
       // The view can be open before there is anything to look at -- picked
       // straight from the address bar, before a single point is tapped -- and
       // then it is the arrival of a flight that has to start the loading. Not
@@ -4349,11 +4451,14 @@ export function createScene3D(canvas) {
       const z = new Float32Array(h.max.length);
       for (let i = 0; i < z.length; i++) z[i] = h.max[i] === -Infinity ? NaN : h.max[i];
       const fr = h.frame;
+      const src = loaded;
+      const mesh = meshMode;
       return { cols: h.nx, rows: h.nz, cell: 1, e0: h.x0, n0: -(h.z0 + h.nz), z,
         toGrid: (lat, lon) => { const l = fr.toLocal(lat, lon); return { east: l.x, north: l.y }; },
         fromGrid: (e, n) => fr.toLatLon(e, n),
-        home: { lat: fr.lat0, lon: fr.lon0 }, zero: meshMode ? null : h.datum, takeoff: takeoffLift,
-        source: meshMode ? 'mesh' : 'lidar', key: `${heightsVersion}` };
+        home: { lat: fr.lat0, lon: fr.lon0 }, zero: mesh ? null : h.datum,
+        takeoff: (lat, lon) => takeoffLift(lat, lon, h, src, mesh),
+        source: mesh ? 'mesh' : 'lidar', key: `${heightsVersion}` };
     },
     // The lowest a station may fly at a spot: the tallest survey cell within
     // `reach` metres, plus the clearance, in metres above the grid's datum --
@@ -4404,6 +4509,9 @@ export function createScene3D(canvas) {
 
     // Opening the view is what fetches three.js, the surface and the photo. The
     // first time over new ground that is minutes, and the status says so.
+    // Three grounds, tried in this order: the terrain grid outside Poland
+    // (openTerrain), the photogrammetric mesh (openMesh), the LiDAR surface
+    // (openLidar). Any of them failing is the flat photo, never an empty sky.
     async open() {
       boot();
       running = true;
@@ -4419,103 +4527,16 @@ export function createScene3D(canvas) {
       const ctl = new AbortController();
       inFlight = ctl;
       try {
-        // Outside Poland there is no mesh and no LiDAR to ask the service
-        // for, only the app's own terrain grid (loadFromGround).
-        if (groundSource && !inPoland(c.lat0, c.lon0)) {
-          // Before anything is projected: see siteProjection in surface.js.
-          if (proj.name !== siteProjection(c.lon0).name) { setProjection(siteProjection(c.lon0)); loaded = null; }
-          meshMode = false;
-          framedMesh = false;
-          dropMesh();
-          onMesh(null);
-          onStatus('Building the 3D ground from the terrain model…');
-          onLoading({ stage: 'Building the 3D ground…', frac: null });
-          const terrain = await loadFromGround(c.lat0, c.lon0).catch(() => null);
-          if (!terrain) { await openFlat(c); return; }
-          buildSurface();
-          onLoading(null);
-          onStatus(`${loaded.meta.sources[0].year}${loaded.meta.bare ? ' bare earth — no trees or buildings in it' : ', roofs and trees included'}. `
-            + 'Paint what you want captured; the flight is still checked against the model itself.');
-          render();
+        if (!inPoland(c.lat0, c.lon0)) {
+          if (groundSource) await openTerrain(c);
+          else await openFlat(c);
           return;
         }
-        if (!groundSource && !inPoland(c.lat0, c.lon0)) { await openFlat(c); return; }
         if (proj.name !== PUWG92_PROJ.name) { setProjection(PUWG92_PROJ); loaded = null; }
-        // The mesh first, always, because where it exists it is the better
-        // picture by a wide margin -- centimetres against half a metre, and
-        // walls that were photographed rather than inferred. It is asked for
-        // before the LiDAR rather than instead of it, so the fallback costs one
-        // small request and not a heightfield built and thrown away.
-        onStatus('Looking for a photogrammetric mesh…');
-        if (!loaded) onLoading({ stage: 'Looking for a detailed model…', frac: null });
-        const mesh = await loadMeshTile(c.lat0, c.lon0, { signal: ctl.signal })
-          .catch(() => ({ ok: false, why: 'the mesh service did not answer' }));
-        if (mesh.ok) {
-          const first = !framedMesh;
-          meshMode = true;
-          reportMesh();
-          buildPads();
-          buildWires();
-          // Only the first time. Leaving the view and coming back used to
-          // reset the camera, so any trip to the map to click something cost
-          // you the angle you had lined up.
-          if (first) { frameCamera(); framedMesh = true; }
-          onLoading(null);
-          render();
-          sayMesh();
-          // The survey's trees on top (buildCloud), after the mesh is up.
-          if (cloud) buildCloud();
-          loadCloud();
-          // And then the neighbours you had last time, on top of the picture
-          // that is already up rather than instead of it -- the first tile is
-          // the one you are waiting for.
-          if (await restoreTiles({ signal: ctl.signal })) {
-            reportMesh();
-            buildPads();
-            buildWires();
-            render();
-            sayMesh();
-          }
-          return;
-        }
-        // No mesh over this ground, which is most of the country: the LiDAR
-        // heightfield, exactly as before.
-        // A site with no mesh must not inherit the last one's. meshMode used to
-        // stay true, so the survey view kept drawing the previous city's tiles,
-        // buildWires measured heights off its grid, and buildSurface was never
-        // reached at all.
-        meshMode = false;
-        framedMesh = false;
-        dropMesh();
-        onMesh(null);
-        onStatus('No mesh here — building the LiDAR surface instead…');
-        await loadFor(c.lat0, c.lon0, { signal: ctl.signal });
-        onLoading({ stage: 'Building the 3D surface…', frac: 1 });
-        buildSurface();
-        onLoading(null);
-        const n = loaded.meta.tiles?.length ?? 1;
-        onStatus(`${loaded.meta.sources?.[0]?.year ?? 'LiDAR'} survey, `
-          + `${loaded.meta.cellMetres * loaded.step} m cells, `
-          + `${(loaded.cells / 1000).toFixed(0)}k points, `
-          + `${n === 1 ? 'one tile' : `${n} tiles stitched`}, `
-          + 'heights above your takeoff point.'
-          + (loaded.missing
-            ? ` ${loaded.missing} tile${loaded.missing === 1 ? '' : 's'} would not build, so there `
-              + `${loaded.missing === 1 ? 'is a hole' : 'are holes'} in it.`
-            : '')
-          + (loaded.meta.unbuilt
-            ? ` The ground around it is not surveyed yet — ${loaded.meta.unbuilt} `
-              + `neighbouring tile${loaded.meta.unbuilt === 1 ? '' : 's'}, not fetched, `
-              + 'because your flight does not go there.'
-            : '')
-          + (loaded.clipped
-            ? ' The site is bigger than this view will stitch — what you see stops there.'
-            : ''));
-        render();
+        if (await openMesh(c, ctl.signal)) return;
+        await openLidar(c, ctl.signal);
       } catch (e) {
         onLoading(null);
-        // The survey failing is the flat photo, as before this view drew
-        // everything -- never an empty sky.
         if (e.name !== 'AbortError') await openFlat(c, `the survey would not load (${e.message})`).catch(() => {});
       } finally {
         opening = false;

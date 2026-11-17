@@ -55,7 +55,6 @@ const newId = () => `p${nextId++}${Math.random().toString(36).slice(2, 6)}`;
 export function createSite({ onChange = () => {} } = {}) {
   let capture = [];
 
-  const changed = (how = {}) => onChange(how);
 
   return {
     /* ---------- what to capture ---------- */
@@ -65,34 +64,36 @@ export function createSite({ onChange = () => {} } = {}) {
       if (capture.length >= MAX_CAPTURE_POINTS) return null;
       const p = { id: newId(), lat, lon, height };
       capture = [...capture, p];
-      changed({ capture: true });
+      onChange();
       return p;
     },
 
     setCaptureHeight(id, height) {
       capture = capture.map((p) => (p.id === id ? { ...p, height: Math.max(0, height) } : p));
-      changed({ capture: true });
+      onChange();
     },
 
     moveCapture(id, lat, lon) {
       capture = capture.map((p) => (p.id === id ? { ...p, lat, lon } : p));
-      changed({ capture: true });
+      onChange();
     },
 
     removeCapture(id) {
       capture = capture.filter((p) => p.id !== id);
-      changed({ capture: true });
+      onChange();
     },
 
     clearCapture() {
       if (!capture.length) return;
       capture = [];
-      changed({ capture: true });
+      onChange();
     },
 
-    // Loading a plan, or undoing to one. Ids are regenerated: a plan code
-    // carries positions, not identities, and nothing outside this module keeps
-    // a reference to a capture point across a load.
+    // Loading a plan, undoing to one, or a paint stroke's outline. Ids are
+    // regenerated: a plan code carries positions, not identities, and nothing
+    // outside this module keeps a reference to a capture point across a load.
+    // No onChange: every caller replaces the whole site and plans for itself,
+    // and the notification made each of them plan twice.
     setCapture(points) {
       capture = (points ?? []).slice(0, MAX_CAPTURE_POINTS).map((p) => ({
         id: newId(),
@@ -100,7 +101,6 @@ export function createSite({ onChange = () => {} } = {}) {
         lon: p.lon,
         height: Math.max(0, p.height ?? 0),
       }));
-      changed({ capture: true, replaced: true });
     },
 
   };

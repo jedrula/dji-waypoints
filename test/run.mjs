@@ -1955,36 +1955,6 @@ console.log('\nthe height you type');
   ok('nothing on site sets no floor', ringFloor([], 5) === null);
 }
 
-// The failure this guards against destroyed real data: the first undo snapshot
-// is taken before the startup sync has pulled anything down, so restoring it
-// deleted every synced obstacle -- and the deletes travelled to every device.
-{
-  const snapOf = (obstacles) => ({ capture: [], ui: {}, obstacles });
-  const rebase = (snap, before, after) => {
-    const had = new Set(before.obstacles.map((o) => o.id));
-    const arrived = after.obstacles.filter((o) => !had.has(o.id));
-    if (!arrived.length) return snap;
-    const ids = new Set(snap.obstacles.map((o) => o.id));
-    return { ...snap, obstacles: [...snap.obstacles, ...arrived.filter((o) => !ids.has(o.id))] };
-  };
-  let world = [];
-  const h = createHistory({
-    snapshot: () => snapOf(world.map((o) => ({ ...o }))),
-    restore: (snap) => { world = snap.obstacles.map((o) => ({ ...o })); },
-    rebase,
-  });
-  // Startup: the stack's first snapshot is empty because the sync is in flight.
-  world = [{ id: 'a' }, { id: 'b' }];        // ... and then five arrive
-  h.refresh();                                // which is what must be told
-  world = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
-  h.commit();                                 // you draw one yourself
-  h.undo();                                   // and take it straight back
-  ok('undoing your own box does not delete what arrived from the other device',
-     world.map((o) => o.id).sort().join() === 'a,b', world.map((o) => o.id).join());
-  ok('and the box you drew is gone, which is what undo was for',
-     !world.some((o) => o.id === 'c'));
-}
-
 console.log('\nground imagery');
 {
   const lat = 50.0614;
@@ -2120,11 +2090,11 @@ console.log('\nundo');
   ok('undo takes back the last action only', world.alt === 60 && world.boxes.length === 0);
   h.undo();
   ok('and then the one before it', world.alt === 40);
-  ok('with nothing left, undo says so', h.canUndo() === false && h.undo() === false);
+  ok('with nothing left, undo says so', h.depth().past === 0 && h.undo() === false);
 
   h.redo(); h.redo();
   ok('redo walks back up the same path', world.alt === 60 && world.boxes.length === 1);
-  ok('and stops at the present', h.canRedo() === false && h.redo() === false);
+  ok('and stops at the present', h.depth().future === 0 && h.redo() === false);
 
   // A slider clicked but not moved, a name retyped the same -- these fire the
   // same events as a real edit, and an undo entry that undoes to where you
@@ -2135,31 +2105,17 @@ console.log('\nundo');
   // are not going to do it any more.
   h.undo();
   world.alt = 99; h.commit();
-  ok('a new action after an undo drops the redo branch', h.canRedo() === false);
+  ok('a new action after an undo drops the redo branch', h.depth().future === 0);
   h.undo();
   ok('and the undo still goes back to where it was', world.alt === 60);
 
-  // A box arriving from the other device is not this person's action -- and
-  // undoing past it must not delete it, which is what a plain whole-state
-  // restore would do.
-  const rebased = createHistory({
-    snapshot: () => structuredClone(world),
-    restore: (s) => { world = structuredClone(s); },
-    rebase: (snap, before, after) => {
-      const had = new Set(before.boxes.map((b) => b.id));
-      const arrived = after.boxes.filter((b) => !had.has(b.id));
-      const ids = new Set(snap.boxes.map((b) => b.id));
-      return { ...snap, boxes: [...snap.boxes, ...arrived.filter((b) => !ids.has(b.id))] };
-    },
-  });
-  world.alt = 70; rebased.commit();
-  const before = rebased.depth().past;
-  world.boxes.push({ id: 'remote', height: 3 });
-  rebased.refresh();
-  ok('a remote change adds no undo step', rebased.depth().past === before);
-  rebased.undo();
-  ok('and undoing past it does not delete it',
-     world.alt === 60 && world.boxes.some((b) => b.id === 'remote'));
+  // The app refining the last action on its own is part of that action.
+  world.alt = 70; h.commit();
+  const steps = h.depth().past;
+  world.boxes.push({ id: 'measured', height: 3 }); h.amend();
+  ok('an amendment adds no undo step', h.depth().past === steps);
+  h.undo();
+  ok('and is undone with the action it refined', world.alt === 60 && !world.boxes.some((b) => b.id === 'measured'));
 
   // Snapshots are the whole point: they must be copies, not views.
   const snapshotHistory = createHistory({ snapshot: () => structuredClone(world), restore: () => {} });

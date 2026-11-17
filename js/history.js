@@ -8,14 +8,14 @@
 // planner backwards, and any one of them getting it slightly wrong is an undo
 // that lands somewhere you have never been.
 //
-// So the unit is a snapshot: the rectangle, the control values, and the
-// obstacle list. Together those are a few kilobytes and they determine
-// everything else, because the plan is a pure function of them. Restoring one
-// cannot drift, because nothing is being replayed.
+// So the unit is a snapshot: the capture points and the control values.
+// Together those are a few kilobytes and they determine everything else,
+// because the plan is a pure function of them. Restoring one cannot drift,
+// because nothing is being replayed.
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-export function createHistory({ snapshot, restore, rebase = null, limit = 40 }) {
+export function createHistory({ snapshot, restore, limit = 40 }) {
   let present = snapshot();
   const past = [];
   const future = [];
@@ -40,23 +40,13 @@ export function createHistory({ snapshot, restore, rebase = null, limit = 40 }) 
     },
 
     // State changed, but not because of anything the person at this keyboard
-    // did -- a box arriving from the other device, say. Not theirs to undo,
-    // and leaving `present` stale would make the NEXT undo revert it by
-    // accident.
-    //
-    // Updating `present` alone is not enough, though. Every snapshot already on
-    // the stack was taken before that box existed, so undoing past it would
-    // delete it -- silently throwing away work done on the phone, which is the
-    // exact thing undo is supposed to make impossible. `rebase` folds the
-    // arrival into the stored snapshots, so as far as the stack is concerned it
-    // was always there.
-    refresh() {
-      const next = snapshot();
-      if (rebase) {
-        for (let i = 0; i < past.length; i++) past[i] = rebase(past[i], present, next);
-        for (let i = 0; i < future.length; i++) future[i] = rebase(future[i], present, next);
-      }
-      present = next;
+    // did: startup settling, or the app refining their last action on its own
+    // -- the survey's height for a point just tapped. Folded into the present
+    // step, so it is undone WITH that action. As a step of its own it made
+    // Undo after a tap appear to do nothing: it took back only the measured
+    // height (Cybulskiego, 2026-11-17).
+    amend() {
+      present = snapshot();
     },
 
     undo() {
@@ -75,8 +65,6 @@ export function createHistory({ snapshot, restore, rebase = null, limit = 40 }) 
       return true;
     },
 
-    canUndo: () => past.length > 0,
-    canRedo: () => future.length > 0,
     depth: () => ({ past: past.length, future: future.length }),
   };
 }

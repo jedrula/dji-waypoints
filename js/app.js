@@ -747,14 +747,21 @@ function readOuts() {
 const clearance = () => +$('clearance').value;
 
 /* ---------- what is on the ground ---------- */
+// True while the app changes the site on its own (refining your last action),
+// so the change is folded into that action's undo step, not given its own.
+let amending = false;
+function onItsOwn(change) {
+  amending = true;
+  try { change(); } finally { amending = false; }
+}
 const site = createSite({
-  onChange: ({ replaced = false } = {}) => {
+  // A tap, a drag, a height: replan and remember. Whole-site replacements
+  // (setCapture: a loaded plan, an undo, a paint stroke) plan for themselves.
+  onChange: () => {
     if (!ready) return;
-    renderPoints();
     computePlan();
-    renderIdentity();
-    showRecentre();
-    if (!replaced) history.commit();
+    if (amending) history.amend();
+    else history.commit();
   },
 });
 
@@ -878,7 +885,7 @@ async function probeHeight(point) {
     if (!one?.measured) return;
     const now = site.capture().find((q) => q.id === point.id);
     if (!now || Math.abs(now.height - point.height) > 0.01) return;
-    site.setCaptureHeight(point.id, one.height);
+    onItsOwn(() => site.setCaptureHeight(point.id, one.height));
     // The bar is what shows the height, and it does not redraw itself off a
     // site change -- so without this the plan flew at the measured roof and the
     // number under your thumb still said 3.
@@ -1262,6 +1269,8 @@ function computePlan() {
     lidar?.setVerdict(null);
     renderPoints();
     renderReadout();
+    renderIdentity();
+    showRecentre();
     writeUrl();
     return;
   }
@@ -1276,6 +1285,7 @@ function computePlan() {
   } catch {
     state.mission = null;
     renderReadout();
+    renderIdentity();
     return;
   }
 
@@ -1302,6 +1312,7 @@ function computePlan() {
   renderPoints();
   renderReadout();
   renderIdentity();
+  showRecentre();
   if (state.onDevice) showDeviceRoute(null);
   // The 3D rebuilds the path on every replan and the ground only when the
   // frame moves. Where it does not measure the ground itself, it draws the
@@ -2366,7 +2377,6 @@ function applyPlan(plan) {
   applyUiValues(plan.ui);
   if (plan.shape) $('shape').value = plan.shape;
   site.setCapture(plan.points);
-  renderPoints();
   computePlan();
   if (state.mission) {
     map.fitBounds(L.latLngBounds(plan.points.map((p) => [p.lat, p.lon])).pad(0.6),
@@ -2492,14 +2502,9 @@ const history = createHistory({
     applyUiValues(snap.ui);
     site.setCapture(snap.capture);
     state.selected = null;
-    renderPoints();
     renderPointBar();
     computePlan();
-    renderIdentity();
   },
-  // Nothing arrives from anywhere else any more -- the obstacle list was the
-  // only synced thing -- so a snapshot is only ever what this device did, and
-  // there is nothing to rebase it against.
 });
 
 function stepHistory(back) {
@@ -2533,7 +2538,6 @@ for (const [name, c] of Object.entries(controls)) {
   c.el.addEventListener('input', () => {
     if (TUNABLE.has(name)) tuned = true;
     computePlan();
-    renderIdentity();
   });
   c.el.addEventListener('change', () => history.commit());
 }
@@ -2542,7 +2546,6 @@ for (const id of [...PASS_IDS, ...PICK_IDS]) {
     if (TUNABLE.has(id)) tuned = true;
     showPreset();
     computePlan();
-    renderIdentity();
     history.commit();
   });
 }
@@ -2556,7 +2559,6 @@ $('preset').addEventListener('change', () => {
   // The altitude is part of the recipe, so the fit runs again.
   tuned = false;
   computePlan();
-  renderIdentity();
   history.commit();
 });
 $('clearance').addEventListener('input', () => { lidar?.setClearance(clearance()); computePlan(); });
@@ -2611,7 +2613,7 @@ drawWires();
 renderPoints();
 renderReadout();
 renderIdentity();
-history.refresh();
+history.amend();
 pushGround();
 urlFrozen = false;
 writeUrl();
@@ -2727,6 +2729,7 @@ async function paintToSite(cells) {
   // seconds later, measured at Emilii Plater. The lookup only ever raises the
   // height, so when it does, the plan is adjusted once more.
   fitToPaint();
+  history.commit();
   savePaint();
   // The survey's own height-above-ground, over the painted outline, when that
   // is taller than the relief the brush saw -- a canopy painted only on its
@@ -2750,6 +2753,7 @@ async function paintToSite(cells) {
       detailBaseAlt = null;
       site.setCapture(got.points.map((p) => ({ ...p, height: m.height })));
       fitToPaint();
+      history.amend();   // the survey refining the stroke, not a step of its own
       savePaint();
     }
   } catch { /* the relief stands */ }
@@ -3058,7 +3062,6 @@ function applyDetail(wanted) {
   showPreset();
   readOuts();
   computePlan();
-  history.commit();
   renderDetail();
   const bits = [];
   if (safe.sideways) bits.push(`rings ${safe.sideways < 0 ? 'pulled in' : 'pushed out'} ${Math.abs(safe.sideways)} m`);
@@ -3090,11 +3093,17 @@ function ensureClear() {
 $('detail').addEventListener('input', () => {
   $('detailOut').textContent = DETAIL[+$('detail').value].label;
 });
-$('detail').addEventListener('change', () => applyDetail(+$('detail').value));
+// The undo step is the caller's: a notch moved, a stroke painted. Not
+// ensureClear's fallback -- an adjustment the app makes on its own is not an
+// action, and as a step of its own it made Undo after a tap appear to do
+// nothing: it reverted the adjustment and the next settle made it again.
+$('detail').addEventListener('change', () => { applyDetail(+$('detail').value); history.commit(); });
 
 // After a stroke: the plan at the current detail, or the middle notch if the
-// controls do not spell one, then the heat for it.
+// controls do not spell one, then the heat for it. Plans first itself -- the
+// stroke replaced the site quietly (site.setCapture), so there may be none.
 function fitToPaint() {
+  computePlan();
   if (!state.mission) return;
   if (!tuned) autoFit();
   const { level, custom } = detailNow();

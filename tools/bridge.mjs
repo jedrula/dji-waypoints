@@ -21,7 +21,8 @@ import { checkKmz } from './check.mjs';
 // ways to reach it: MTP (the DJI RC), a plain directory (an SD card, a mount, a
 // copy on disk), or adb (an Android device that allows it, which the RC 2 does not).
 
-export const FLY_DIR = 'Android/data/dji.go.v5/files/waypoint';
+export { FLY_DIR } from '../js/flymtp.js';
+import { FLY_DIR } from '../js/flymtp.js';
 export const MTP_TOOL_SRC = new URL('./mtptool.c', import.meta.url).pathname;
 export const MTP_TOOL = new URL('./mtptool', import.meta.url).pathname;
 export const REMOTE = `/sdcard/${FLY_DIR}`;

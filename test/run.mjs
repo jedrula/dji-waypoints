@@ -3050,6 +3050,178 @@ console.log('\nPoland: LiDAR surface + NMT bare earth, one grid (js/terrain.js w
   }
 }
 
+console.log('\nphone install: MTP over WebUSB, against a fake controller');
+{
+  const mtp = await import('../js/mtp.js');
+  const { listSlots: flySlots, installSlot, pullSlot: flyPull, restoreSlot, FLY_DIR } = await import('../js/flymtp.js');
+  const { checkKmzBytes } = await import('../js/check.js');
+  const { checkKmz } = await import('../tools/check.mjs');
+  const { createFakeController } = await import('./fakemtp.mjs');
+  const { FLY_DIR: BRIDGE_FLY_DIR } = await import('../tools/bridge.mjs');
+
+  // The wire format.
+  const c = mtp.encodeContainer(mtp.TYPE.Command, mtp.OP.GetObjectHandles, 7, [0x10001, 0, 0xFFFFFFFF]);
+  const d = mtp.decodeParams(c);
+  ok('a command container round-trips', c.length === 24 && d.type === 1 && d.code === 0x1007 && d.txid === 7
+     && d.params.join() === `${0x10001},0,${0xFFFFFFFF}`);
+  ok('strings: length byte counts the null, UTF-16LE', mtp.encodeString('ab').join() === '3,97,0,98,0,0,0'
+     && mtp.decodeString(mtp.encodeString('Żółw.kmz'), 0).value === 'Żółw.kmz' && mtp.encodeString('').join() === '0');
+  const oi = mtp.decodeObjectInfo(mtp.encodeObjectInfo({ storage: 0x10001, parent: 42, name: 'X.kmz', size: 1234 }));
+  ok('ObjectInfo round-trips name, size, parent', oi.name === 'X.kmz' && oi.size === 1234 && oi.parent === 42 && !oi.dir && oi.storage === 0x10001);
+  ok('MTP dates', mtp.parseMtpDate('20260911T130005') === '2026-09-11T13:00:05.000Z' && mtp.parseMtpDate('') === null);
+  ok('one mission folder path for both installers', FLY_DIR === BRIDGE_FLY_DIR);
+
+  // The same validator either side of the cable.
+  const fly = new Uint8Array(readFileSync(new URL('./fixtures/dji-fly-mini5pro.kmz', import.meta.url)));
+  const big = new Uint8Array(bytes);
+  for (const [label, k] of [['DJI Fly\'s own file', fly], ['the sample plan', big]]) {
+    const a = checkKmz(Buffer.from(k)); const b = await checkKmzBytes(k);
+    ok(`browser validator agrees with the CLI on ${label}`, a.errors.join() === b.errors.join()
+       && a.warnings.join() === b.warnings.join() && a.info.waypoints === b.info.waypoints, `${a.info.waypoints} vs ${b.info.waypoints}`);
+  }
+  ok('and refuses what is not a KMZ', (await checkKmzBytes(new TextEncoder().encode('nope'))).errors.length > 0);
+
+  const A = 'AAAAAAAA-1111-2222-3333-444444444444';
+  const B = 'BBBBBBBB-1111-2222-3333-444444444444';
+  const E = 'EEEEEEEE-1111-2222-3333-444444444444';
+  const rig = (opts = {}) => {
+    const f = createFakeController(opts);
+    f.addSlot(A, fly, '20260910T090000');
+    f.addSlot(B, fly, '20261208T171500');
+    f.addSlot(E, null, '20261201T100000');     // a folder with no KMZ in it
+    return f;
+  };
+  const session = async (f) => { const s = new mtp.MtpSession(f.transport); await s.openSession(1); return s; };
+
+  {
+    const f = rig();
+    const s = await session(f);
+    const slots = await flySlots(s);
+    ok('lists the mission folders, not DJI\'s map_preview', slots.length === 3 && !slots.some((x) => x.id === 'map_preview'));
+    ok('newest first, with waypoints and dates', slots[0].id === B && slots[0].waypoints === 2 && slots[0].valid
+       && slots[0].mtime === '2026-12-08T17:15:00.000Z');
+    ok('an empty folder is listed as empty', slots.find((x) => x.id === E)?.exists === false);
+    ok('reading a slot gives DJI\'s bytes back', (await flyPull(s, A)).every((x, i) => x === fly[i]));
+
+    let backedUp = null; let heldAtBackup = null;
+    const res = await installSlot(s, A, big, { backup: async (id, old) => { backedUp = old; heldAtBackup = f.fileOf(id); return `${id}-backup.kmz`; } });
+    ok('installs: the slot now holds the plan, byte for byte', f.fileOf(A).length === big.length && f.fileOf(A).every((x, i) => x === big[i]));
+    ok('the old mission went to the backup BEFORE anything was deleted', backedUp?.length === fly.length && heldAtBackup?.length === fly.length);
+    ok('and the result says where', res.backup === `${A}-backup.kmz` && res.waypoints > 200);
+    ok('the other slot is untouched', f.fileOf(B).length === fly.length);
+    const ops = f.log.join(' ');
+    ok('delete, then send, then read back', /DeleteObject SendObjectInfo SendObject .*GetObject/.test(ops.slice(ops.lastIndexOf('DeleteObject'))));
+  }
+
+  {
+    const f = rig();
+    const s = await session(f);
+    let called = false;
+    let refused = '';
+    try { await installSlot(s, A, new TextEncoder().encode('not a kmz'), { backup: async () => { called = true; return 'x'; } }); }
+    catch (e) { refused = e.message; }
+    ok('a file the validator refuses is never written', /refusing to install/.test(refused) && !called && f.fileOf(A).length === fly.length);
+
+    let failed = '';
+    try { await installSlot(s, A, big, { backup: async () => { throw new Error('download blocked'); } }); }
+    catch (e) { failed = e.message; }
+    ok('no backup, no install: the slot is left alone', /download blocked/.test(failed) && f.fileOf(A).length === fly.length);
+  }
+
+  {
+    const f = rig({ failSend: 1 });
+    const s = await session(f);
+    let msg = '';
+    try { await installSlot(s, A, big, { backup: async () => 'b.kmz' }); } catch (e) { msg = e.message; }
+    ok('a send the controller refuses puts the old mission back', /holds what it held before/.test(msg) && f.fileOf(A)?.length === fly.length, msg);
+  }
+  {
+    const f = rig({ failSend: Infinity });
+    const s = await session(f);
+    let msg = '';
+    try { await installSlot(s, A, big, { backup: async () => 'b.kmz' }); } catch (e) { msg = e.message; }
+    ok('and if it refuses the restore too, it says the slot may be empty and names the backup',
+       /may be empty.*b\.kmz/.test(msg), msg);
+  }
+
+  {
+    const f = rig({ corrupt: 1 });
+    const s = await session(f);
+    let msg = '';
+    try { await installSlot(s, A, big, { backup: async () => 'b.kmz' }); } catch (e) { msg = e.message; }
+    ok('a copy that reads back different is caught, and the old one restored',
+       /not what was sent/.test(msg) && f.fileOf(A).every((x, i) => x === fly[i]), msg);
+  }
+
+  {
+    const f = rig();
+    const s = await session(f);
+    await installSlot(s, A, big, { backup: async () => 'b.kmz' });
+    await restoreSlot(s, A, fly);
+    ok('a backup can be put back', f.fileOf(A).every((x, i) => x === fly[i]) && f.fileOf(A).length === fly.length);
+  }
+
+  // The awkward devices.
+  for (const [label, opts] of [
+    ['answers in 100-byte pieces', { chunk: 100 }],
+    ['never sends the zero-length packet', { skipZlp: true, packetSize: 64 }],
+    ['has a session left open by an earlier page', { sessionOpen: true }],
+    ['uses 64-byte packets', { packetSize: 64 }],
+  ]) {
+    const f = rig(opts);
+    const s = await session(f);
+    let good = false;
+    try {
+      await installSlot(s, B, big, { backup: async () => 'b.kmz' });
+      const slots = await flySlots(s);
+      good = slots.find((x) => x.id === B)?.waypoints > 200 && f.fileOf(B).length === big.length;
+    } catch (e) { console.log('   ', e.message); }
+    ok(`works with a controller that ${label}`, good);
+  }
+
+  {
+    // A send that ends exactly on a packet boundary needs a zero-length packet after it.
+    const f = rig({ packetSize: 64 });
+    const sent = [];
+    const out = f.transport.out.bind(f.transport);
+    f.transport.out = async (b) => { sent.push(b.length); return out(b); };
+    const s = await session(f);
+    const len = 64 * 3000 - 12;                 // container = header + this = a multiple of 64
+    const blob = big.slice(0, len);
+    const back = { ok: false };
+    try { await installSlot(s, A, blob, { backup: async () => 'b.kmz' }); } catch { back.ok = true; }   // not a valid KMZ: refused
+    // So exercise the session directly: write a packet-aligned file and read it back.
+    const dirInfo = await s.resolve(`${FLY_DIR}/${A}`);
+    sent.length = 0;
+    const h = await s.write(dirInfo.storage, dirInfo.handle, 'aligned.bin', blob);
+    ok('a packet-aligned send is followed by a zero-length packet', sent.includes(64 * 3000) && sent.includes(0));
+    ok('and reads back whole', (await s.read(h)).length === len && back.ok);
+  }
+
+  {
+    // Handles are a fact about one session (yuiseki/dji-waypoints-hitl saw them change between runs).
+    const f = rig();
+    const s1 = await session(f);
+    const before = await s1.resolve(`${FLY_DIR}/${A}/${A}.kmz`);
+    await s1.closeSession();
+    const s2 = await session(f);
+    const after = await s2.resolve(`${FLY_DIR}/${A}/${A}.kmz`);
+    ok('a new session renumbers handles, and paths still resolve', before.handle !== after.handle && after.name === `${A}.kmz`);
+    let stale = '';
+    try { await s2.read(before.handle); } catch (e) { stale = e.message; }
+    ok('an old handle is refused, not silently wrong', /InvalidObjectHandle/.test(stale));
+  }
+
+  {
+    const f = rig();
+    f.dropWaypointFolder();
+    const s = await session(f);
+    let msg = '';
+    try { await flySlots(s); } catch (e) { msg = e.message; }
+    ok('no DJI Fly folder: says so in words', /no DJI Fly mission folder/.test(msg));
+  }
+}
+
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURES'}`);
 console.log(`sample kmz: ${kmzPath} (${bytes.length} bytes, ${m.exported.length} waypoints)`);
 process.exit(fails ? 1 : 0);

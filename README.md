@@ -1479,4 +1479,4 @@ test/run.mjs    geometry, coverage, poses, KMZ structure, validator rules
 
 Source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE): free to read, run, change and share for
 personal, hobby, research and educational use. Commercial use needs a separate licence - open an issue to ask.
-Copyright 2026 Andrzej Swaton.
+Copyright 2026 Andrzej Swaton (Communications Andrzej Swaton).

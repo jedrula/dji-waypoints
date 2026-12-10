@@ -1486,3 +1486,9 @@ tools/compare.mjs   score capture configurations against each other
 tools/serve.mjs     no-cache dev server (stale ES modules are a nasty trap)
 test/run.mjs    geometry, coverage, poses, KMZ structure, validator rules
 ```
+
+## License
+
+Source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE): free to read, run, change and share for
+personal, hobby, research and educational use. Commercial use needs a separate licence - open an issue to ask.
+Copyright 2026 Andrzej Swaton (Communications Andrzej Swaton).

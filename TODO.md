@@ -288,7 +288,7 @@ ptpcamerad, and DJI's own app owns the folder we write into.
       has spent a year avoiding -- see the note in CLAUDE.md about the
       Cloudflare Worker owning rules for a service that was not Cloudflare.
 
-- [ ] **Install from an Android phone, no Mac.** Asked for 2026-10-11 ("from
+- [ ] **NEXT (2026-12-10, Andrzej: "next todo should be android automation"): install from an Android phone, no Mac.** Asked for 2026-10-11 ("from
       the cloud ... or from a phone"). The cloud is out: DJI Fly has no import
       and syncs no waypoint missions, so the file has to arrive over USB. The
       WebUSB refusal above is a macOS fact -- ptpcamerad holds the interface.
@@ -323,3 +323,6 @@ ptpcamerad, and DJI's own app owns the folder we write into.
 - [ ] Polygon / freehand area instead of a rectangle only.
 - [ ] Save and reload a plan (JSON), so a site can be reflown identically.
 - [ ] Export the plan as plain KML to eyeball in Google Earth before flying.
+- [ ] **Orbit photos aim at the ground, not the planned pitch** (docs/2026-12-10-gimbal-aims-at-poi.md): towardPOI makes
+      DJI aim the gimbal at the POI, which we write at height 0 - photos 2-10 deg steeper than planned. Write the POI at
+      the aim height (or use explicit yaw), then re-check on the next flight.

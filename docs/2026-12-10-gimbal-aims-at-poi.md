@@ -24,3 +24,21 @@ Their other finding, takeOffSecurityHeight / globalRTHHeight refused at prefligh
 **Fix to try**: write the POI height as the ring's aim height (per waypoint, since rings aim differently), so DJI's own
 aiming lands on the planned pitch; if DJI ignores the height, use explicit yaw (as the surround ring does) so the
 gimbalRotate pitch holds. Either way, verify on the next flight with the same check.
+
+## Fix (2026-12-10, unverified until the next flight)
+
+`js/wpml.js` now writes each towardPOI waypoint's `waypointPoiPoint` at the height that makes the line from that
+waypoint to the POI dip at exactly its planned pitch (`poiAimHeight`: metres above takeoff, the same frame as
+`executeHeight`); the gimbalRotate actions are unchanged. The test suite reads the POI back out of the generated KMZ
+and checks the aim against the plan for every orbit waypoint (worst 0.04 deg).
+
+It is unverified: DJI Fly may ignore the POI height and always aim at the ground. After the next orbit flight, run
+
+```
+node tools/pitch_check.mjs <folder of that mission's photos> <the KMZ that was installed (backups/ or the export)>
+```
+
+It matches each photo to its nearest waypoint by GPS and prints the median gimbal-pitch error against the plan and
+against the POI aim. On the 11 Sep flights it reads 8.5 / 0.1 deg (mission 02) and 2.8 / 0.3 deg (mission 01). Fixed:
+both small. Still steep "vs plan" but small "vs POI": DJI ignores the height - switch the orbit to explicit yaw
+(smoothTransition, as the surround ring does) so the gimbalRotate pitch holds.

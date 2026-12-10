@@ -140,6 +140,24 @@ ok('every orbit station faces its own thing',
     .every(w => w.heading.mode === 'towardPOI' && w.heading.poi));
 ok('and the transits between domes fly above everything',
    m.waypoints.filter(w => w.transit).every(w => w.photo === false));
+// DJI Fly aims the gimbal at the POI in towardPOI (2026-12-10, 243 photos of the
+// 11 Sep flights): the POI written in the file has to sit where the planned pitch
+// points, or the photos come out steeper. Read back from the KMZ, not the plan.
+{
+  const wl = waylinesWpml(m, PROFILES.fly);
+  const marks = [...wl.matchAll(/<Placemark>([\s\S]*?)<\/Placemark>/g)].map(x => x[1]);
+  const towards = m.exported.map((w, i) => [w, marks[i]])
+    .filter(([w, pm]) => w.heading.mode === 'towardPOI' && w.pitch < 0 && /towardPOI/.test(pm));
+  const errs = towards.map(([w, pm]) => {
+    const [plat, plon, pz] = pm.match(/<wpml:waypointPoiPoint>([^<]+)</)[1].split(',').map(Number);
+    const [lon, lat] = pm.match(/<coordinates>\s*([^<]+)<\/coordinates>/)[1].trim().split(',').map(Number);
+    const alt = Number(pm.match(/<wpml:executeHeight>([^<]+)</)[1]);
+    const r = distM({ lat, lon }, { lat: plat, lon: plon });
+    return Math.abs(-Math.atan2(alt - pz, r) * 180 / Math.PI - w.pitch);
+  });
+  ok(`every orbit waypoint's POI sits where its planned pitch aims (${towards.length} waypoints, worst ${Math.max(...errs).toFixed(3)} deg)`,
+     towards.length > 0 && errs.every(e => e <= 0.1));
+}
 
 // The orbit is one dome per THING now, not one ring round the site, so what
 // has to hold is about each thing: the camera looks at it, the rings see it

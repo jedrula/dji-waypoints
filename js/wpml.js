@@ -29,10 +29,27 @@ export const PROFILES = {
 const f6 = (n) => Number(n).toFixed(6);
 const f1 = (n) => Number(n).toFixed(1);
 
+// In towardPOI DJI Fly aims the gimbal at the POI itself, height included, and
+// ignores the waypoint's gimbalRotate pitch (measured 2026-12-10 on the 11 Sep
+// flights: photos within 0.2 deg of aiming at the POI, 2-10 deg steeper than
+// planned with the POI written at height 0 - docs/2026-12-10-gimbal-aims-at-poi.md).
+// So the POI goes at the height that makes the aim from this waypoint equal its
+// planned pitch: same frame as executeHeight (metres above takeoff). A level or
+// upward pitch, or a waypoint on top of its POI, keeps height 0 as before.
+const RAD = Math.PI / 180;
+export function poiAimHeight(w) {
+  const poi = w.heading.poi;
+  const dy = (poi.lat - w.lat) * 111320;
+  const dx = (poi.lon - w.lon) * 111320 * Math.cos(w.lat * RAD);
+  const r = Math.hypot(dx, dy);
+  if (!(w.pitch < 0) || r < 0.5) return 0;
+  return w.alt - r * Math.tan(-w.pitch * RAD);
+}
+
 function headingXml(w, indent) {
   const i = indent;
   const poi = w.heading.mode === 'towardPOI' && w.heading.poi
-    ? `${f6(w.heading.poi.lat)},${f6(w.heading.poi.lon)},0.000000`
+    ? `${f6(w.heading.poi.lat)},${f6(w.heading.poi.lon)},${f6(poiAimHeight(w))}`
     : '0.000000,0.000000,0.000000';
   // smoothTransition is the only mode that reads waypointHeadingAngle; it is
   // how a side-on camera gets an explicit compass yaw.

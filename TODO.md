@@ -338,6 +338,6 @@ ptpcamerad, and DJI's own app owns the folder we write into.
 - [ ] Polygon / freehand area instead of a rectangle only.
 - [ ] Save and reload a plan (JSON), so a site can be reflown identically.
 - [ ] Export the plan as plain KML to eyeball in Google Earth before flying.
-- [ ] **Orbit photos aim at the ground, not the planned pitch** (docs/2026-12-10-gimbal-aims-at-poi.md): towardPOI makes
+- [x] **Orbit photos aim at the ground, not the planned pitch** (fixed 2026-12-10: POI written at the aim height; VERIFY on the next orbit flight with `node tools/pitch_check.mjs <photos> <kmz>`) (docs/2026-12-10-gimbal-aims-at-poi.md): towardPOI makes
       DJI aim the gimbal at the POI, which we write at height 0 - photos 2-10 deg steeper than planned. Write the POI at
       the aim height (or use explicit yaw), then re-check on the next flight.

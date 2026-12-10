@@ -309,8 +309,11 @@ ptpcamerad, and DJI's own app owns the folder we write into.
       USB-C cable and do what `tools/bridge.mjs` does, from GitHub Pages.
       Unverified on every point that matters: whether Android leaves the
       interface unclaimed, and whether DJI exposes `Android/data` the same way
-      to a phone as to a Mac. Test that first with a throwaway WebUSB page
-      that lists the controller's storage before writing any MTP code.
+      to a phone as to a Mac.
+      **Built 2026-12-10 on branch `android-install`** (MTP in JS over WebUSB,
+      behind the existing Controller panel; tested against a fake controller).
+      Next: the first real try, docs/2026-12-10-android-install-test-plan.md --
+      its step 3 answers both open questions before anything is written.
       iPhone cannot: Safari has no WebUSB and iOS has no USB host for this.
       What still works there is the plan link to a machine with the bridge.
 

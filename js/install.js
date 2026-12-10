@@ -4,13 +4,22 @@
 // already on the controller, so the panel shows what is going where, and what
 // is about to be lost, before the button does anything.
 //
-// The API behind it lives in tools/serve.mjs and only exists when the page is
-// served by `npm start`. On GitHub Pages the probe 404s, the automatic half of
-// the view hides itself, and what is left is the by-hand recipe.
+// Two ways to reach the controller, behind one small interface (`backend`):
+//
+// - server: the API in tools/serve.mjs, which only exists when the page is
+//   served by `npm start` (or the desktop app) -- a Mac with mtptool.
+// - usb: the page itself speaking MTP over WebUSB (js/webusb.js, js/flymtp.js),
+//   which is how a phone does it -- Chrome on Android with the RC on a USB-C
+//   cable, no server at all, straight from GitHub Pages.
+//
+// With neither (Safari, Firefox, an iPhone), the automatic half of the view
+// hides itself and what is left is the by-hand recipe.
 
 import { readKmz } from './kmzread.js';
 import { groupPlans, groupOf } from './plans.js';
 import { DJI_FLY_MAX_WAYPOINTS } from './planner.js';
+import { webUsbAvailable, knownController, pickController, connect } from './webusb.js';
+import { listSlots as usbSlots, pullSlot as usbPull, installSlot as usbInstall } from './flymtp.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -116,6 +125,83 @@ async function api(path, opts) {
   if (!res.ok) throw new Error(body.error ?? `${res.status}`);
   return body;
 }
+
+/* ---------- backends ---------- */
+
+const server = {
+  kind: 'server',
+  backupWhere: 'copied to <code>backups/</code>',
+  controller: () => api('/api/controller'),
+  async slots(t) { return (await api(`/api/slots?transport=${encodeURIComponent(t)}`)).slots; },
+  async slot(t, id) {
+    const res = await fetch(`/api/slot?transport=${encodeURIComponent(t)}&slot=${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error(`could not read that slot (${res.status})`);
+    return new Uint8Array(await res.arrayBuffer());
+  },
+  async install(t, items) {
+    const { installed } = await api('/api/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transport: t, items: items.map((it) => ({ slot: it.slot, b64: b64(it.bytes) })) }),
+    });
+    return installed;
+  },
+};
+
+// The replaced mission goes to the phone's Downloads before anything on the
+// controller changes. To put it back: pick that file with "…or a KMZ file"
+// and install it over the same mission.
+function downloadBackup(id, bytes) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const name = `dji-backup-${id}-${stamp}.kmz`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.google-earth.kmz' }));
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return `Downloads/${name}`;
+}
+
+let usbLink = null;     // { device, session, label, detail, close }
+let usbQueue = Promise.resolve();
+// One MTP transaction at a time: a View tapped while the list is loading would
+// otherwise interleave two operations on the same pipes.
+const serial = (fn) => {
+  const run = usbQueue.then(fn, fn);
+  usbQueue = run.catch(() => {});
+  return run;
+};
+
+const usb = {
+  kind: 'usb',
+  backupWhere: 'downloaded to this phone',
+  // ask: show the browser's device chooser (only allowed from a tap). Without
+  // it, only a controller this browser was already allowed to use is opened.
+  controller: ({ ask = false } = {}) => serial(async () => {
+    if (!usbLink) {
+      const dev = ask ? await pickController() : await knownController();
+      if (!dev) {
+        return { transports: [], notes: ['plug the controller into this phone with a USB-C data cable, then tap Connect controller'] };
+      }
+      usbLink = await connect(dev);
+      navigator.usb.addEventListener('disconnect', (e) => {
+        if (usbLink && e.device === usbLink.device) { usbLink = null; scan(); }
+      });
+    }
+    return { transports: [{ id: 'usb:rc', kind: 'usb', label: usbLink.label, detail: usbLink.detail }], notes: [] };
+  }),
+  slots: () => serial(() => usbSlots(usbLink.session)),
+  slot: (t, id) => serial(() => usbPull(usbLink.session, id)),
+  install: (t, items) => serial(async () => {
+    const out = [];
+    for (const it of items) out.push(await usbInstall(usbLink.session, it.slot, it.bytes, { backup: async (id, old) => downloadBackup(id, old) }));
+    return out;
+  }),
+};
+
+let backend = server;
 
 /* ---------- rendering ---------- */
 
@@ -339,9 +425,7 @@ function renderSlots() {
       // Looking before overwriting: draw what is in this slot on the map, so
       // "replaces 134 wp" is a route you can see rather than a number.
       view: s.exists ? async () => {
-        const res = await fetch(`/api/slot?transport=${encodeURIComponent(state.transport)}&slot=${encodeURIComponent(s.id)}`);
-        if (!res.ok) throw new Error(`could not read that slot (${res.status})`);
-        const read = await readKmz(new Uint8Array(await res.arrayBuffer()));
+        const read = await readKmz(await backend.slot(state.transport, s.id));
         showRoute({ kind: 'device', read });
         // A distance-interval mission has one takePhoto for the whole route,
         // so "1 photo" there means a trigger, not a single frame.
@@ -419,7 +503,7 @@ function renderTransfer() {
     box.append(row);
   }
   box.insertAdjacentHTML('beforeend',
-    `<p class="hint">The ${targets.length === 1 ? 'mission' : 'missions'} being replaced ${targets.length === 1 ? 'is' : 'are'} copied to <code>backups/</code> first.</p>`);
+    `<p class="hint">The ${targets.length === 1 ? 'mission' : 'missions'} being replaced ${targets.length === 1 ? 'is' : 'are'} ${backend.backupWhere} first.</p>`);
   btn.disabled = state.busy;
   btn.textContent = parts.length > 1 ? `Overwrite ${parts.length} missions` : 'Overwrite this mission';
 }
@@ -432,7 +516,7 @@ async function loadSlots({ quiet = false } = {}) {
   if (!state.transport) return;
   if (!quiet) setStatus('reading missions off the controller…');
   try {
-    const { slots } = await api(`/api/slots?transport=${encodeURIComponent(state.transport)}`);
+    const slots = await backend.slots(state.transport);
     state.slots = slots;
     if (!slots.some((s) => s.id === state.selected)) {
       state.selected = slots.find((s) => s.exists)?.id ?? null;
@@ -450,11 +534,11 @@ async function loadSlots({ quiet = false } = {}) {
   renderAll();
 }
 
-async function scan() {
+async function scan({ ask = false } = {}) {
   setStatus('looking for a controller…');
   let info;
   try {
-    info = await api('/api/controller');
+    info = await backend.controller({ ask });
   } catch (e) {
     setStatus(e.message, 'bad');
     return;
@@ -594,22 +678,15 @@ export async function installCapture(list, onProgress = null) {
     for (let i = 0; i < jobs.length; i++) {
       const j = jobs[i];
       onProgress?.({ done: i, total: jobs.length, name: j.saved.name });
-      const res = await api('/api/install', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          transport: state.transport,
-          items: [{ slot: targets[i].id, b64: b64(j.part.bytes) }],
-        }),
-      }).catch((e) => {
+      const res = await backend.install(state.transport, [{ slot: targets[i].id, bytes: j.part.bytes }]).catch((e) => {
         throw new Error(`${installed.length} of ${jobs.length} installed, then `
           + `“${j.saved.name}” failed: ${e.message}`);
       });
-      installed.push(res.installed[0]);
+      installed.push(res[0]);
       // Each plan remembers where it landed, the same as a single install does,
       // so the slot list shows its name next time instead of a bare UUID.
       rememberSlot(j.saved.id, state.transport, targets[i].id,
-        { name: j.saved.name, waypoints: res.installed[0]?.waypoints ?? null });
+        { name: j.saved.name, waypoints: res[0]?.waypoints ?? null });
     }
     onProgress?.({ done: jobs.length, total: jobs.length, name: null });
     state.busy = false;
@@ -639,14 +716,7 @@ async function writeParts(parts, first) {
   if (targets.length < parts.length) {
     throw new Error(`${parts.length} parts but only ${targets.length} mission folder(s) from there`);
   }
-  const { installed } = await api('/api/install', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      transport: state.transport,
-      items: parts.map((p, i) => ({ slot: targets[i].id, b64: b64(p.bytes) })),
-    }),
-  });
+  const installed = await backend.install(state.transport, parts.map((p, i) => ({ slot: targets[i].id, bytes: p.bytes })));
   return { installed, targets };
 }
 
@@ -659,23 +729,37 @@ export function initInstall(opts) {
   showRoute = opts.showRoute ?? (() => {});
   badge = opts.badge ?? (() => {});
 
-  // Probe once. No API means this is the static build: the automatic half is
-  // noise there, but the by-hand recipe next to it is exactly what is needed.
+  // Probe once. No API means this is the static build: there, a browser with
+  // WebUSB (Chrome on Android) still installs, by itself; any other browser
+  // gets the by-hand recipe, which is exactly what is needed.
+  const useUsb = () => {
+    backend = usb;
+    hasApi = true;
+    $('instAuto').hidden = false;
+    $('instNoApi').hidden = true;
+    $('instScan').textContent = 'Connect controller (USB)';
+    setStatus('Plug the controller into this phone with a USB-C data cable, then tap Connect controller.');
+    renderPlans();
+    scan();   // a controller this browser already knows opens without the chooser
+  };
   fetch('/api/controller').then((res) => {
     if (!res.ok && res.status === 404) throw new Error('no api');
+    if (!(res.headers.get('content-type') ?? '').includes('json')) throw new Error('no api');
+    backend = server;
     hasApi = true;
     $('instAuto').hidden = false;
     $('instNoApi').hidden = true;
     renderPlans();
     return res.json();
   }).then(() => scan()).catch(() => {
+    if (webUsbAvailable()) { useUsb(); return; }
     hasApi = false;
     $('instAuto').hidden = true;
     $('instNoApi').hidden = false;
     badge('', '');
   });
 
-  $('instScan').addEventListener('click', scan);
+  $('instScan').addEventListener('click', () => scan({ ask: true }));
   $('instFile').addEventListener('change', async (e) => {
     const f = e.target.files?.[0];
     const label = $('instFileName');

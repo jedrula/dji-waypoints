@@ -3222,6 +3222,59 @@ console.log('\nphone install: MTP over WebUSB, against a fake controller');
   }
 }
 
+console.log('\nphone install: the WebUSB layer, against a pretend USB device');
+{
+  const { createFakeController } = await import('./fakemtp.mjs');
+  const { connect, pickController, knownController } = await import('../js/webusb.js');
+  const { listSlots: flySlots } = await import('../js/flymtp.js');
+  const fly = new Uint8Array(readFileSync(new URL('./fixtures/dji-fly-mini5pro.kmz', import.meta.url)));
+  // What Chrome hands the page for a DJI RC 2: one configuration, a still-image
+  // interface with bulk in/out and an interrupt endpoint.
+  const fakeDevice = (f, { iface = { cls: 6, sub: 1, name: '' }, claimFails = false } = {}) => {
+    const calls = [];
+    const dev = {
+      vendorId: 0x2ca3, productName: 'DJI RC 2', serialNumber: 'TEST123', configuration: null,
+      async open() { calls.push('open'); },
+      async selectConfiguration(n) {
+        calls.push(`config ${n}`);
+        dev.configuration = { interfaces: [{ interfaceNumber: 0, alternates: [{
+          alternateSetting: 0, interfaceClass: iface.cls, interfaceSubclass: iface.sub, interfaceName: iface.name,
+          endpoints: [
+            { endpointNumber: 1, direction: 'in', type: 'bulk', packetSize: 512 },
+            { endpointNumber: 2, direction: 'out', type: 'bulk', packetSize: 512 },
+            { endpointNumber: 3, direction: 'in', type: 'interrupt', packetSize: 64 },
+          ] }] }] };
+      },
+      async claimInterface(n) { calls.push(`claim ${n}`); if (claimFails) throw new Error('Unable to claim interface.'); },
+      async releaseInterface() {}, async close() { calls.push('close'); },
+      async transferOut(ep, data) { if (ep !== 2) throw new Error(`wrong out endpoint ${ep}`); await f.transport.out(new Uint8Array(data)); return { status: 'ok', bytesWritten: data.length }; },
+      async transferIn(ep, len) { if (ep !== 1) throw new Error(`wrong in endpoint ${ep}`); const b = await f.transport.in(len); return { status: 'ok', data: new DataView(b.buffer, b.byteOffset, b.byteLength) }; },
+      async clearHalt() {},
+      calls,
+    };
+    return dev;
+  };
+  const f = createFakeController();
+  f.addSlot('AAAAAAAA-1111-2222-3333-444444444444', fly);
+  const link = await connect(fakeDevice(f));
+  const slots = await flySlots(link.session);
+  ok('connects through the still-image interface and lists the slots', slots.length === 1 && slots[0].waypoints === 2
+     && link.label === 'DJI RC 2' && /TEST123/.test(link.detail));
+  const f2 = createFakeController();
+  const link2 = await connect(fakeDevice(f2, { iface: { cls: 0xff, sub: 0xff, name: 'MTP' } }));
+  ok('and through a vendor interface that calls itself MTP', (await flySlots(link2.session)).length === 0);
+  let noIface = '';
+  try { await connect(fakeDevice(createFakeController(), { iface: { cls: 8, sub: 6, name: '' } })); } catch (e) { noIface = e.message; }
+  ok('a device with no MTP interface says so', /no MTP interface/.test(noIface));
+  let held = '';
+  const d3 = fakeDevice(createFakeController(), { claimFails: true });
+  try { await connect(d3); } catch (e) { held = e.message; }
+  ok('an interface held by something else says who to close', /already holds the controller/.test(held) && d3.calls.includes('close'));
+  globalThis.navigator ??= {};
+  ok('no WebUSB: a plain refusal, not a crash', await knownController() === null
+     && await pickController().then(() => false, (e) => /no WebUSB/.test(e.message)));
+}
+
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURES'}`);
 console.log(`sample kmz: ${kmzPath} (${bytes.length} bytes, ${m.exported.length} waypoints)`);
 process.exit(fails ? 1 : 0);

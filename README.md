@@ -1301,6 +1301,13 @@ the phone would lose the only thing it was brought along for.
 
 ## Installing onto the controller
 
+**From an Android phone, no Mac** (branch `android-install`, untested on real hardware yet): in Chrome on Android the
+same panel talks to the RC directly over WebUSB -- the page speaks MTP itself (`js/webusb.js`, `js/mtp.js`,
+`js/flymtp.js`), so it needs no server and works from a static site. Same rules as below: the validator refuses a bad
+file, the replaced mission is downloaded to the phone before anything is deleted, and the written file is read back and
+compared. iPhone cannot: Safari has no WebUSB. First try, step by step: `docs/2026-12-10-android-install-test-plan.md`.
+
+
 DJI Fly has no import button, and on a controller with its own screen there is
 no iPhone Files app to fall back on. Step **4 Install** in the panel does the
 copy-rename-overwrite dance over `adb`, and shows the trade before it commits:
